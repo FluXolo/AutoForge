@@ -34,10 +34,14 @@ class CarSessionCableIoStressTest {
         buf.put('A'.code.toByte())
         buf.put('5'.code.toByte())
         buf.put('A'.code.toByte())
-        buf.putInt(payload.size)
-        buf.putInt(1) // payload format = JSON
-        buf.putShort(msgType.toShort())
-        buf.putShort(0)
+        buf.putInt(total) // bytes 4..7: total frame length (16-byte header + ext + payload)
+        buf.putShort(0) // bytes 8..9: ext length = 0
+        buf.put(msgType.toByte()) // byte 10: msg_type
+        buf.put(0) // byte 11
+        buf.put(0) // byte 12
+        buf.put(1) // byte 13: FORMAT_JSON
+        buf.put(0) // byte 14
+        buf.put(0) // byte 15
         buf.put(payload)
         return buf.array()
     }
@@ -179,7 +183,7 @@ class CarSessionCableIoStressTest {
         assertTrue("transport did not close cleanly", transportClosedLatch.await(3, TimeUnit.SECONDS))
         assertTrue("UsbIoBridge.close() was not invoked on stop", closedFlag.get())
 
-        val wireText = synchronized(txWire) { txWire.toString(Charsets.UTF_8.name()) }
+        val wireText = synchronized(txWire) { txWire.toString(Charsets.ISO_8859_1.name()) }
         assertTrue("missing PHONE_INFO TX", wireText.contains("PHONE_INFO"))
         assertTrue("missing VIDEO_SUP_RSP TX", wireText.contains("VIDEO_SUP_RSP"))
         assertTrue("missing soft-close VIDEO_CTRL PlayStatus=0 TX", wireText.contains("\"PlayStatus\":0"))

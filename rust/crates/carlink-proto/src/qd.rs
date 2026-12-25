@@ -732,12 +732,17 @@ impl QdTransport {
                 if self.closed.load(Ordering::SeqCst) {
                     break;
                 }
-                q.items.pop_front()
+                let popped = q.items.pop_front();
+                if popped.is_some() {
+                    // Mark in-flight under the queue lock so `stop()` cannot observe an empty
+                    // queue + zero write_since_ms before `writer.write_all()` begins.
+                    self.write_since_ms.store(now_millis(), Ordering::SeqCst);
+                }
+                popped
             };
             let Some(item) = item else {
                 continue;
             };
-            self.write_since_ms.store(now_millis(), Ordering::SeqCst);
             let res = writer.write_all(&item.bytes).and_then(|_| writer.flush());
             self.write_since_ms.store(0, Ordering::SeqCst);
             {
@@ -1717,12 +1722,14 @@ impl CarTransport for QdTransport {
     fn stop(&self, reason: &str) {
         // Send a clean PlayStatus=0 soft-close BEFORE flipping `closed=true` so
         // `write_loop` actually transmits it to the car while the USB link is healthy.
+        let write_since = self.write_since_ms.load(Ordering::SeqCst);
+        let write_stuck = write_since != 0 && now_millis().saturating_sub(write_since) >= 1_000;
         let send_soft_close = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
             !self.closed.load(Ordering::SeqCst)
                 && !s.bin
                 && reason == "stopped by user"
-                && self.write_since_ms.load(Ordering::SeqCst) == 0
+                && !write_stuck
         };
         if send_soft_close {
             let soft_close = QdFrames::json_with_padding(
@@ -1743,7 +1750,7 @@ impl CarTransport for QdTransport {
                 });
                 self.queue_cv.notify_all();
             }
-            let deadline = Instant::now() + Duration::from_millis(45);
+            let deadline = Instant::now() + Duration::from_millis(100);
             while Instant::now() < deadline {
                 let empty = self
                     .queue

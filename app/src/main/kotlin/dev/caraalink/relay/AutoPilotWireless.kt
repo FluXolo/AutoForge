@@ -611,12 +611,16 @@ object AutoPilotWireless {
                 if (HeadUnitAutoStart.tryShizukuWifiConnect(app, ssid, pass)) {
                     val deadline = System.currentTimeMillis() + 8_000L
                     var wifiNet: Network? = null
+                    var reachable = false
                     while (pocketActive.get() && System.currentTimeMillis() < deadline) {
                         wifiNet = RelayManager.findWifiNetwork(app)
-                        if (wifiNet != null && canReachAny(wifiNet, dongleIps, port)) break
+                        if (wifiNet != null && canReachAny(wifiNet, dongleIps, port)) {
+                            reachable = true
+                            break
+                        }
                         Thread.sleep(500L)
                     }
-                    if (pocketActive.get() && canReachAny(wifiNet, dongleIps, port)) {
+                    if (pocketActive.get() && reachable) {
                         log.log("joined $ssid silently via Shizuku — starting self-healing reverse tunnel")
                         startReverseTunnelLoop(app, log, wifiNet, dongleIps, port, pin)
                         return@Thread
@@ -711,21 +715,27 @@ object AutoPilotWireless {
             var consecutiveFails = 0
             while (pocketActive.get() && !Thread.currentThread().isInterrupted) {
                 var connectedIp: String? = null
-                var pfd: ParcelFileDescriptor? = null
+                var detachedFd = -1
                 for (ip in dongleIps) {
                     if (!pocketActive.get()) break
+                    var sock: Socket? = null
                     try {
-                        val sock = network?.socketFactory?.createSocket() ?: Socket()
+                        sock = network?.socketFactory?.createSocket() ?: Socket()
                         sock.connect(InetSocketAddress(ip, port), 2_500)
                         sock.tcpNoDelay = true
-                        pfd = ParcelFileDescriptor.fromSocket(sock)
+                        // Dup the underlying OS fd before closing the Java Socket so Rust owns an
+                        // exclusive kernel fd with zero CloseGuard / GC finalizer races on Android 10-17.
+                        val wrapped = ParcelFileDescriptor.fromSocket(sock)
+                        detachedFd = ParcelFileDescriptor.dup(wrapped.fileDescriptor).detachFd()
                         connectedIp = ip
                         break
                     } catch (e: Exception) {
                         log.log("reverse connect to $ip:$port failed: ${e.message}")
+                    } finally {
+                        runCatching { sock?.close() }
                     }
                 }
-                if (pfd == null || connectedIp == null) {
+                if (detachedFd < 0 || connectedIp == null) {
                     consecutiveFails++
                     if (consecutiveFails >= 6) {
                         log.log("reverse tunnel unreachable after $consecutiveFails attempts -- waiting for next offer")
@@ -739,8 +749,6 @@ object AutoPilotWireless {
                     continue
                 }
                 consecutiveFails = 0
-                val fd = pfd.detachFd()
-                pfd = null
                 RelayStateHolder.update {
                     it.copy(
                         clientConnected = true,
@@ -749,7 +757,7 @@ object AutoPilotWireless {
                         lastError = null,
                     )
                 }
-                val code = NativeBridge.relayReverseClientRunFd(fd, pin, AndroidAutoServer.PORT)
+                val code = NativeBridge.relayReverseClientRunFd(detachedFd, pin, AndroidAutoServer.PORT)
                 log.log("reverse client exited code=$code")
                 if (code == 1) {
                     RelayStateHolder.update {
