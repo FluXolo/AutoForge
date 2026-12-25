@@ -321,6 +321,7 @@ pub struct CarSession {
     device: DeviceInfo,
     released: AtomicBool,
     is_cable: AtomicBool,
+    encoder_active: AtomicBool,
     frame_state: Mutex<FrameState>,
     transport: Mutex<Option<Arc<dyn CarTransport>>>,
     pxc: Mutex<Option<Arc<PxcChannel>>>,
@@ -340,6 +341,7 @@ impl CarSession {
             device,
             released: AtomicBool::new(false),
             is_cable: AtomicBool::new(false),
+            encoder_active: AtomicBool::new(false),
             frame_state: Mutex::new(FrameState {
                 config: None,
                 last_bit_rate: -1,
@@ -571,6 +573,7 @@ impl CarSession {
 
     pub fn release(&self) {
         self.released.store(true, Ordering::SeqCst);
+        self.encoder_active.store(false, Ordering::SeqCst);
         let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
         fs.data_stream = None;
         fs.pull_queue.clear();
@@ -593,6 +596,7 @@ impl CarSession {
     }
 
     pub fn mark_encoder_ready(&self, ready: bool) {
+        self.encoder_active.store(ready, Ordering::SeqCst);
         self.frame_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -606,6 +610,10 @@ impl CarSession {
         let mut request_key = false;
         let mut dropped_count = 0u64;
         let mut new_bitrate: Option<i32> = None;
+        let mut enc_log: Option<String> = None;
+        let mut send_log: Option<String> = None;
+        let mut clear_backlog_stream: Option<Arc<dyn MirrorStream>> = None;
+        let mut write_action: Option<(Arc<dyn MirrorStream>, Vec<u8>)> = None;
         let adaptive_on = self.callbacks.adaptive_bitrate_enabled();
         let cable_hits = if self.is_cable.load(Ordering::SeqCst) {
             2
@@ -617,7 +625,7 @@ impl CarSession {
             let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
             fs.frames_encoded += 1;
             if fs.frames_encoded <= 2 {
-                self.callbacks.log(&format!(
+                enc_log = Some(format!(
                     "encoder output #{} config={is_config} key={is_key} {} bytes",
                     fs.frames_encoded,
                     data.len()
@@ -627,58 +635,76 @@ impl CarSession {
             if is_config {
                 fs.codec_config = Some(data.to_vec());
                 fs.config_sent = false;
-                return;
-            }
-            let Some(stream) = fs.data_stream.clone() else {
-                return;
-            };
-            if fs.waiting_for_key {
-                if !is_key {
-                    self.callbacks.on_mirror_frame_dropped(1);
-                    self.callbacks.on_request_key_frame();
-                    return;
-                }
-                fs.waiting_for_key = false;
-            }
-            if pull {
-                if fs.pending_requests > 0 {
-                    fs.pending_requests -= 1;
-                    Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
-                    if adaptive_on {
-                        new_bitrate = fs.adaptive.on_healthy(now);
-                    }
-                } else if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
-                    if !is_key {
-                        fs.waiting_for_key = true;
-                        request_key = true;
-                    } else {
-                        dropped_count = fs.pull_queue.len() as u64;
-                        fs.pull_queue.clear();
-                        fs.pull_queue.push_back(data.to_vec());
-                    }
-                    if adaptive_on {
-                        new_bitrate = fs.adaptive.on_congestion_with_threshold(now, cable_hits);
-                    }
-                } else {
-                    fs.pull_queue.push_back(data.to_vec());
-                }
-            } else if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
-                if !is_key {
-                    fs.waiting_for_key = true;
+            } else if let Some(stream) = fs.data_stream.clone() {
+                if fs.waiting_for_key && !is_key {
+                    dropped_count = 1;
                     request_key = true;
                 } else {
-                    stream.clear_backlog();
-                    Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
-                }
-                if adaptive_on {
-                    new_bitrate = fs.adaptive.on_congestion_with_threshold(now, cable_hits);
-                }
-            } else {
-                Self::send_frame_locked(&mut fs, &*stream, data, &*self.callbacks);
-                if adaptive_on {
-                    new_bitrate = fs.adaptive.on_healthy(now);
+                    if fs.waiting_for_key {
+                        fs.waiting_for_key = false;
+                    }
+                    if pull {
+                        if fs.pending_requests > 0 {
+                            fs.pending_requests -= 1;
+                            let (wire, slog) = Self::prepare_frame_locked(&mut fs, data);
+                            write_action = Some((stream, wire));
+                            send_log = slog;
+                            if adaptive_on {
+                                new_bitrate = fs.adaptive.on_healthy(now);
+                            }
+                        } else if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
+                            if !is_key {
+                                fs.waiting_for_key = true;
+                                request_key = true;
+                            } else {
+                                dropped_count = fs.pull_queue.len() as u64;
+                                fs.pull_queue.clear();
+                                fs.pull_queue.push_back(data.to_vec());
+                            }
+                            if adaptive_on {
+                                new_bitrate =
+                                    fs.adaptive.on_congestion_with_threshold(now, cable_hits);
+                            }
+                        } else {
+                            fs.pull_queue.push_back(data.to_vec());
+                        }
+                    } else if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
+                        if !is_key {
+                            fs.waiting_for_key = true;
+                            request_key = true;
+                        } else {
+                            clear_backlog_stream = Some(Arc::clone(&stream));
+                            let (wire, slog) = Self::prepare_frame_locked(&mut fs, data);
+                            write_action = Some((stream, wire));
+                            send_log = slog;
+                        }
+                        if adaptive_on {
+                            new_bitrate = fs.adaptive.on_congestion_with_threshold(now, cable_hits);
+                        }
+                    } else {
+                        let (wire, slog) = Self::prepare_frame_locked(&mut fs, data);
+                        write_action = Some((stream, wire));
+                        send_log = slog;
+                        if adaptive_on {
+                            new_bitrate = fs.adaptive.on_healthy(now);
+                        }
+                    }
                 }
             }
+        }
+        // Perform all transport I/O and callbacks strictly OUTSIDE `self.frame_state` so
+        // re-entrant `MirrorHost` callbacks (e.g. `on_start_video` on backpressure) can never deadlock.
+        if let Some(line) = enc_log {
+            self.callbacks.log(&line);
+        }
+        if let Some(stream) = clear_backlog_stream {
+            stream.clear_backlog();
+        }
+        if let Some((stream, wire)) = write_action {
+            stream.write(&wire);
+        }
+        if let Some(line) = send_log {
+            self.callbacks.log(&line);
         }
         if let Some(bps) = new_bitrate {
             self.callbacks
@@ -693,32 +719,30 @@ impl CarSession {
         }
     }
 
-    fn send_frame_locked(
-        fs: &mut FrameState,
-        stream: &dyn MirrorStream,
-        frame: &[u8],
-        callbacks: &dyn CarSessionCallbacks,
-    ) {
-        if !fs.config_sent {
+    fn prepare_frame_locked(fs: &mut FrameState, frame: &[u8]) -> (Vec<u8>, Option<String>) {
+        let wire = if !fs.config_sent {
             if let Some(ref cfg) = fs.codec_config {
                 let mut combined = MirrorDataChannel::<Self>::frame(cfg);
                 combined.extend_from_slice(&MirrorDataChannel::<Self>::frame(frame));
-                stream.write(&combined);
                 fs.config_sent = true;
+                combined
             } else {
-                stream.write(&MirrorDataChannel::<Self>::frame(frame));
+                MirrorDataChannel::<Self>::frame(frame)
             }
         } else {
-            stream.write(&MirrorDataChannel::<Self>::frame(frame));
-        }
+            MirrorDataChannel::<Self>::frame(frame)
+        };
         fs.frames_sent += 1;
-        if fs.frames_sent <= 3 || fs.frames_sent.is_multiple_of(300) {
-            callbacks.log(&format!(
+        let log_line = if fs.frames_sent <= 3 || fs.frames_sent.is_multiple_of(300) {
+            Some(format!(
                 "frame sent #{} ({} bytes)",
                 fs.frames_sent,
                 frame.len()
-            ));
-        }
+            ))
+        } else {
+            None
+        };
+        (wire, log_line)
     }
 
     fn schedule_starvation_check(&self, stream: Arc<dyn MirrorStream>, sent_before: u64) {
@@ -739,11 +763,11 @@ impl CarSession {
                         .is_some_and(|s| s.local_id() == stream.local_id());
                     if fs.frames_sent == sent_before && fs.pending_requests > 0 && same_stream {
                         fs.pending_requests -= 1;
-                        stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
                         redraw = true;
                     }
                 }
                 if redraw {
+                    stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
                     sess.callbacks.on_display_redraw();
                 }
             });
@@ -774,34 +798,36 @@ impl MirrorHost for CarSession {
         };
         let ew = config.encode_width();
         let eh = config.encode_height();
-        {
+        let unchanged = {
             let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
             if fs.encoder_active
                 && fs.config.as_ref() == Some(&config)
                 && bit_rate == fs.last_bit_rate
             {
-                self.callbacks
-                    .log("CONFIG_CAPTURE repeated with no change -- not rebuilding encoder");
-                return;
+                true
+            } else {
+                fs.config = Some(config);
+                fs.last_bit_rate = bit_rate;
+                fs.adaptive = AdaptiveBitrate::new(bit_rate, Instant::now());
+                fs.encoder_w = ew;
+                fs.encoder_h = eh;
+                fs.codec_config = None;
+                fs.config_sent = false;
+                fs.pull_queue.clear();
+                false
             }
-            fs.config = Some(config);
-            fs.last_bit_rate = bit_rate;
-            fs.adaptive = AdaptiveBitrate::new(bit_rate, Instant::now());
-            fs.encoder_w = ew;
-            fs.encoder_h = eh;
-            fs.codec_config = None;
-            fs.config_sent = false;
-            fs.pull_queue.clear();
+        };
+        if unchanged {
+            self.callbacks
+                .log("CONFIG_CAPTURE repeated with no change -- not rebuilding encoder");
+            return;
         }
         self.callbacks.on_configure_encoder(ew, eh, fps, bit_rate);
     }
 
     fn on_start_video(&self) -> bool {
         self.callbacks.on_request_key_frame();
-        self.frame_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .encoder_active
+        self.encoder_active.load(Ordering::SeqCst)
     }
 
     fn on_touch(&self, action: i32, x: i32, y: i32) {
@@ -906,17 +932,26 @@ impl MirrorHost for CarSession {
     }
 
     fn on_frame_requested(&self, stream: Arc<dyn MirrorStream>) {
+        let mut send_wire: Option<(Vec<u8>, Option<String>)> = None;
         let (req_num, q_len, sent_before) = {
             let mut fs = self.frame_state.lock().unwrap_or_else(|e| e.into_inner());
             fs.frame_requests += 1;
             let req_num = fs.frame_requests;
             if let Some(next) = fs.pull_queue.pop_front() {
-                Self::send_frame_locked(&mut fs, &*stream, &next, &*self.callbacks);
-                return;
+                send_wire = Some(Self::prepare_frame_locked(&mut fs, &next));
+                (req_num, 0, 0)
+            } else {
+                fs.pending_requests += 1;
+                (req_num, fs.pull_queue.len(), fs.frames_sent)
             }
-            fs.pending_requests += 1;
-            (req_num, fs.pull_queue.len(), fs.frames_sent)
         };
+        if let Some((wire, slog)) = send_wire {
+            stream.write(&wire);
+            if let Some(line) = slog {
+                self.callbacks.log(&line);
+            }
+            return;
+        }
         if req_num <= 3 || req_num.is_multiple_of(100) {
             self.callbacks
                 .log(&format!("frame request #{req_num} (queued={q_len})"));
@@ -948,11 +983,11 @@ pub fn spawn_starvation_watchdog(
                     .is_some_and(|s| s.local_id() == stream.local_id());
                 if fs.frames_sent == sent_before && fs.pending_requests > 0 && same_stream {
                     fs.pending_requests -= 1;
-                    stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
                     redraw = true;
                 }
             }
             if redraw {
+                stream.write(&MirrorDataChannel::<CarSession>::NO_FRAME);
                 sess.callbacks.on_display_redraw();
             }
         });
@@ -1306,6 +1341,152 @@ mod tests {
         assert_eq!(
             vec![4_371_840, 6_000_000, 6_000_000],
             *cb.got_br.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn stress_car_session_with_real_qd_slow_writer_500_frames_zero_deadlock() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct SlowUsbWriter {
+            bytes_written: Arc<AtomicUsize>,
+        }
+        impl Write for SlowUsbWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                // Intentionally slow (1ms per write) to guarantee QD queue backpressure triggers
+                // `host.on_start_video()` while `CarSession::on_encoded_frame` is executing.
+                std::thread::sleep(Duration::from_millis(1));
+                self.bytes_written.fetch_add(buf.len(), Ordering::SeqCst);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        struct BlockingReader {
+            closed: Arc<AtomicBool>,
+            rx: Arc<Mutex<VecDeque<Vec<u8>>>>,
+        }
+        impl Read for BlockingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                loop {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                    if let Some(chunk) = self.rx.lock().unwrap().pop_front() {
+                        let n = chunk.len().min(buf.len());
+                        buf[..n].copy_from_slice(&chunk[..n]);
+                        return Ok(n);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        struct CountingCb {
+            streaming: Arc<AtomicBool>,
+            key_requests: Arc<AtomicUsize>,
+        }
+        impl CarSessionCallbacks for CountingCb {
+            fn log(&self, _line: &str) {}
+            fn log_bytes(&self, _dir: &str, _bytes: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _data: &[u8]) -> String {
+                String::new()
+            }
+            fn video_bitrate_kbps(&self) -> i32 {
+                0
+            }
+            fn query_gps_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn check_network_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn on_client_info(&self, _: Option<String>, _: Option<String>, _: Option<String>) {}
+            fn on_configure_encoder(&self, _: i32, _: i32, _: i32, _: i32) {}
+            fn on_request_key_frame(&self) {
+                self.key_requests.fetch_add(1, Ordering::SeqCst);
+            }
+            fn on_display_touch(&self, _: i32, _: f32, _: f32) {}
+            fn on_display_redraw(&self) {}
+            fn on_close_aa(&self) {}
+            fn on_streaming(&self) {
+                self.streaming.store(true, Ordering::SeqCst);
+            }
+            fn on_transport_closed(&self, _reason: &str) {}
+            fn on_mirror_frame_stats(&self, _size: usize) {}
+            fn on_mirror_frame_dropped(&self, _count: u64) {}
+        }
+
+        let streaming = Arc::new(AtomicBool::new(false));
+        let key_requests = Arc::new(AtomicUsize::new(0));
+        let cb = Arc::new(CountingCb {
+            streaming: Arc::clone(&streaming),
+            key_requests: Arc::clone(&key_requests),
+        });
+        let session = CarSession::new(DeviceInfo::default(), cb);
+
+        let rx = Arc::new(Mutex::new(VecDeque::from(vec![
+            crate::qd::QdFrames::json(
+                crate::qd::QdFrames::TYPE_CMD,
+                r#"{"CMD":"CAR_INFO","PARA":{"CarWidth":1760,"CarHeight":720,"MirrorTypeReq":2}}"#,
+            ),
+            crate::qd::QdFrames::json(
+                crate::qd::QdFrames::TYPE_CMD,
+                r#"{"CMD":"VIDEO_ARGS","PARA":{"EncodingType":3,"FrameRate":60,"BitRate":3801600,"FrameInterval":2}}"#,
+            ),
+            crate::qd::QdFrames::json(
+                crate::qd::QdFrames::TYPE_CMD,
+                r#"{"CMD":"VIDEO_CTRL","PARA":{"PlayStatus":1}}"#,
+            ),
+        ])));
+        let closed = Arc::new(AtomicBool::new(false));
+        let bytes_written = Arc::new(AtomicUsize::new(0));
+
+        let closed_hook = Arc::clone(&closed);
+        session.start_cable_with_close_hook(
+            true,
+            Box::new(BlockingReader {
+                closed: Arc::clone(&closed),
+                rx,
+            }),
+            Box::new(SlowUsbWriter {
+                bytes_written: Arc::clone(&bytes_written),
+            }),
+            Box::new(move || closed_hook.store(true, Ordering::SeqCst)),
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !streaming.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(streaming.load(Ordering::SeqCst), "QD stream never opened");
+        session.mark_encoder_ready(true);
+
+        let sps_pps = vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0, 0, 0, 1, 0x68, 0xCE];
+        let mut idr = vec![0u8; 1024];
+        idr[3] = 1;
+        idr[4] = 0x65;
+        let mut pframe = vec![0u8; 512];
+        pframe[3] = 1;
+        pframe[4] = 0x41;
+
+        session.on_encoded_frame(&sps_pps, true, false);
+        for i in 0..500usize {
+            let key = i % 30 == 0;
+            session.on_encoded_frame(if key { &idr } else { &pframe }, false, key);
+        }
+
+        session.stop();
+        assert!(closed.load(Ordering::SeqCst));
+        assert!(bytes_written.load(Ordering::SeqCst) > 0);
+        assert!(
+            key_requests.load(Ordering::SeqCst) >= 2,
+            "expected backpressure keyframe requests via re-entrant MirrorHost::on_start_video"
         );
     }
 }
