@@ -292,6 +292,20 @@ object AppSettings {
     fun setVideoPassthrough(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("video_passthrough", value).apply()
 
+    /**
+     * Zero-Recode Hardware Dongle Mode (default ON for Spare Phone):
+     * Bypasses VirtualDisplay, AaVideoDecoder, and CarVideoEncoder on the Spare Phone,
+     * forwarding raw H.264 NAL units from Main Phone straight to car USB in <1ms.
+     */
+    fun dongleZeroRecode(context: Context): Boolean =
+        prefs(context).getBoolean("dongle_zero_recode", true)
+    fun setDongleZeroRecode(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("dongle_zero_recode", value).apply()
+
+    fun effectiveVideoPassthrough(context: Context): Boolean =
+        videoPassthrough(context) ||
+            (deviceRole(context) == DeviceRole.CAR_DONGLE && dongleZeroRecode(context))
+
     fun shizukuStopDelaySec(context: Context): Int =
         prefs(context).getString("shizuku_stop_delay_sec", "5")?.toIntOrNull() ?: 5
     fun setShizukuStopDelaySec(context: Context, sec: Int) =

@@ -838,19 +838,33 @@ impl ReverseRelayBridge {
             match listener.accept() {
                 Ok((aa_client, _)) => {
                     let _ = aa_client.set_nonblocking(false);
-                    let pending = self
-                        .pending_tunnel
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take();
-                    let Some(mut tunnel) = pending else {
-                        let _ = aa_client.shutdown(Shutdown::Both);
-                        continue;
-                    };
                     let me = Arc::clone(self);
                     let _ = std::thread::Builder::new()
                         .name("ReverseBridge-pump".to_string())
                         .spawn(move || {
+                            // If Main Phone is momentarily cycling its self-healing standby tunnel,
+                            // wait up to 2.0s for a fresh tunnel instead of slamming aa_client shut.
+                            let deadline = Instant::now() + Duration::from_secs(2);
+                            let mut tunnel_opt = None;
+                            while me.running.load(Ordering::SeqCst) {
+                                if let Some(t) = me
+                                    .pending_tunnel
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take()
+                                {
+                                    tunnel_opt = Some(t);
+                                    break;
+                                }
+                                if Instant::now() >= deadline {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(40));
+                            }
+                            let Some(mut tunnel) = tunnel_opt else {
+                                let _ = aa_client.shutdown(Shutdown::Both);
+                                return;
+                            };
                             let _ = tunnel.stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let _ = tunnel
                                 .stream
@@ -1550,6 +1564,50 @@ mod tests {
 
         srv_stop.store(true, Ordering::SeqCst);
         let _ = srv.join();
+        bridge.stop();
+    }
+
+    #[test]
+    fn reverse_bridge_waits_for_reconnecting_main_phone() {
+        let aa_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let aa_port = aa_listener.local_addr().unwrap().port();
+        let aa_srv = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = aa_listener.accept() {
+                let mut buf = [0u8; 16];
+                if let Ok(n) = s.read(&mut buf) {
+                    let _ = s.write_all(&buf[..n]);
+                    let _ = s.flush();
+                }
+            }
+        });
+
+        let cb = Arc::new(FakeReverseCallbacks::default());
+        let bridge = ReverseRelayBridge::start("5544", 0, Arc::clone(&cb) as _).unwrap();
+        let ext_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, bridge.external_port()));
+
+        // Local AA client connects 200ms BEFORE Main Phone finishes reconnecting its standby tunnel!
+        let local_port = bridge.local_aa_port();
+        let client_t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let sock = TcpStream::connect(ext_addr).unwrap();
+            let running = Arc::new(AtomicBool::new(true));
+            run_reverse_client(sock, "5544", aa_port, running, |_| {})
+        });
+
+        let mut local_aa =
+            TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, local_port))).unwrap();
+        local_aa
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        local_aa.write_all(b"HELLO_AA").unwrap();
+        local_aa.flush().unwrap();
+        let mut resp = [0u8; 8];
+        local_aa.read_exact(&mut resp).unwrap();
+        assert_eq!(&resp, b"HELLO_AA");
+
+        drop(local_aa);
+        let _ = client_t.join();
+        let _ = aa_srv.join();
         bridge.stop();
     }
 }

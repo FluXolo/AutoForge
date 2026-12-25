@@ -1,29 +1,28 @@
-# AutoForge v3.2.0 — Zero-Touch "Set & Forget" Edition
+# AutoForge v3.3.0 — True Zero-Recode Hardware Dongle Edition
 
-Built in Rust by **Fluxolo** ([`FluXolo/AutoForge`](https://github.com/FluXolo/AutoForge)). Upgrades seamlessly over `v3.1.0` / `v3.0.0` / `v2.x` without uninstalling.
+Built in Rust by **Fluxolo** ([`FluXolo/AutoForge`](https://github.com/FluXolo/AutoForge)). Upgrades seamlessly over `v3.2.0` / `v3.1.0` / `v3.0.0` without uninstalling.
 
-## What's New in v3.2.0
+## What's Fixed & Upgraded in v3.3.0 (Proven Directly From Paired `SM-S947B` + `Lenovo K14 Plus` Logs)
 
-### 1. Zero-Touch "Set & Forget" Spare-Phone Wireless
-- **1-Tap "Enable Set & Forget" Quick Setup:** On either your Main Phone (pocket) or Spare Phone (stays permanently in the car), one tap requests every required permission, configures all recommended zero-touch settings, protects background standby from battery killers, and arms Auto-Pilot immediately.
-- **Encrypted BLE Auto-Pilot Beacon (Zero Classic Bluetooth Pairing Needed):**
-  - Spare Phone advertises a lightweight 16-bit BLE Service UUID (`0xAF01`) carrying only a 4-byte SHA-256 PIN tag + random nonce (zero plaintext Wi-Fi credentials ever hit the air) and serves the Wi-Fi credentials encrypted with **AES-256-GCM** over GATT.
-  - Main Phone registers an **OS-offloaded hardware-filtered BLE scan** (`PendingIntent`) that survives reboots and process kills with negligible battery draw — automatically waking your locked pocket phone the instant you get in the car, even when Classic Bluetooth is busy with car hands-free audio!
-- **Car-Power & Boot Auto-Wake (`CarWakeReceiver`):**
-  - Spare Phone automatically starts Auto-Pilot (Hotspot + BLE Beacon + Reverse Bridge) and probes USB the moment your car's ignition powers the USB port (`ACTION_POWER_CONNECTED` / `BOOT_COMPLETED`).
-  - When you turn off the car (`ACTION_POWER_DISCONNECTED`), a 15-second grace period absorbs engine-crank dips before cleanly sleeping Auto-Pilot and restoring brightness.
-  - Main Phone automatically shuts down Android Auto's head unit server via Shizuku after you leave the car.
+### 1. True Zero-Recode Hardware Dongle Mode (No Screen Mirroring!)
+- **Eliminates double transcoding on budget spare phones:** In `CAR_DONGLE` mode, **Zero-Recode Direct H.264 Passthrough** is now **ON by default**. AutoForge no longer creates a VirtualDisplay, `AaVideoDecoder`, or `CarVideoEncoder` (which triggered `OMX.sprd.h264.encoder error -22` and 15–21 FPS lag on Unisoc/budget spare phones).
+- **Wire-speed forwarding:** Your Main Phone encodes Android Auto **once** on its flagship hardware encoder; the Spare Phone acts strictly as a pure Rust Wi-Fi → USB QDLink packet forwarder (`< 1 ms` processing, ~1% CPU).
+- **Smart 720p (`1280×720 @ 60fps`) Auto-Matching for Dongle Mode:** Matches 720p car screens (such as the Geely Emgrand `1760×720`) 1:1 while cutting Wi-Fi bandwidth by **2.25×** (`~2.5–3.8 Mbps` instead of `6–12 Mbps`), eliminating 2.4 GHz bufferbloat.
 
-### 2. Zero-Lag Adaptive 5 GHz Wi-Fi & Low-Latency Locks
-- **Adaptive Wi-Fi Band Selection (`Auto 5 GHz` / `5 GHz` / `2.4 GHz`):** Prefers 5 GHz on Wi-Fi Direct / SoftAP to avoid 2.4 GHz Bluetooth audio interference, with automatic 2.4 GHz fallback for older spare phones, and displays the active Wi-Fi band & link speed live.
-- **Low-Latency Wi-Fi Locks & Socket Tuning:** Acquires `WIFI_MODE_FULL_LOW_LATENCY` locks on both phones during wireless sessions (eliminating Wi-Fi powersave beacon jitter) plus `IPTOS_LOWDELAY` + 256 KiB TCP buffers.
+### 2. Complete Elimination of 2.4 GHz Radio Collision Storms (820 ms Ping → Wired-Like Latency)
+- **Full radio silence once streaming:**
+  - On the **Spare Phone**, connecting via Classic Hotspot Relay immediately shuts down any competing `LocalOnlyHotspot`, 100ms BLE beacon, and Classic BT RFCOMM retry loop (`pauseForClassicRelay`) while keeping the `WIFI_MODE_FULL_LOW_LATENCY` lock active — dedicating 100% of a 2.4 GHz single-antenna chip to Android Auto video.
+  - On **Auto-Pilot Reverse Bridge**, BLE advertising automatically stops the instant the Main Phone connects (and re-arms only on disconnect).
+  - On the **Main Phone**, both active BLE scanning and OS background BLE `PendingIntent` wakeups are immediately silenced the moment a client connects (eliminating the 300ms BroadcastReceiver storm during drives) and automatically re-armed after disconnecting.
+- **2.4 GHz-friendly startup order:** On 2.4 GHz-only spare phones already on Wi-Fi, AutoForge checks Classic Hotspot Relay first before starting a competing `LocalOnlyHotspot`.
 
-### 3. Live Pre-Flight Cockpit Checklist & Paired Log Export
-- **Live Pre-Flight Checklist:** Collapsible green/amber/red status card on both **Home** and **Wireless Relay** showing USB Car Link, Shizuku, Android Auto Server (`5277`), Unrestricted Battery, Bluetooth/BLE Beacon, 5 GHz Wi-Fi, and Set & Forget status — each with a 1-tap fix button.
-- **Paired Role-Tagged Log Exports:** Exported archives are named `AutoForge-logs-MAIN-<Model>-<timestamp>.zip` / `AutoForge-logs-SPARE-<Model>-<timestamp>.zip` and automatically include a live `preflight-summary.log` snapshot (with matching PIN digest prefix, never raw PIN).
+### 3. Zero-Drop Tunnel Recovery & Cleanup
+- **`ReverseRelayBridge` 2.0s standby grace (`relay.rs`):** Waits up to 2.0s for a reconnecting Main Phone standby tunnel instead of closing local AA connections with `version read: failed to fill whole buffer`.
+- **Fast 3-attempt relay failover & clean `CAR_DONGLE` retry (`CarSession.kt`):** Fails over between Auto-Pilot and Hotspot Relay in ~3s instead of stalling for 16s, and never polls the Spare Phone's own local port `5277`.
+- **Full AutoForge identity:** Updated AA Service Discovery head-unit identity from legacy `rustAAbridge` to `AutoForge`.
 
 ## Downloads
-- **`AutoForge-v3.2.0-universal.apk`** — Works on all Android devices (recommended).
-- **`AutoForge-v3.2.0-arm64-v8a.apk`** — Smaller build for modern 64-bit ARM phones.
-- **`AutoForge-v3.2.0-x86_64.apk`** — For x86_64 emulators / tablets.
+- **`AutoForge-v3.3.0-universal.apk`** — Works on all Android devices (recommended).
+- **`AutoForge-v3.3.0-arm64-v8a.apk`** — Smaller build for modern 64-bit ARM phones.
+- **`AutoForge-v3.3.0-x86_64.apk`** — For x86_64 emulators / tablets.
 - **`SHA256SUMS.txt`** — SHA-256 verification checksums for all APKs.

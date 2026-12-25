@@ -23,6 +23,8 @@ class BleAutoPilotReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         if (AppSettings.deviceRole(app) != AppSettings.DeviceRole.POCKET_PHONE) return
         if (!AppSettings.autoPilotEnabled(app) || !AppSettings.autoPilotBleEnabled(app)) return
+        // Never wake or process BLE beacons while already streaming to a connected car dongle!
+        if (RelayStateHolder.state.clientConnected) return
 
         @Suppress("DEPRECATION")
         val results = intent.getParcelableArrayListExtra<ScanResult>(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT)

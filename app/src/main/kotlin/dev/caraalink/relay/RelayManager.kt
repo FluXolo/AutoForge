@@ -228,6 +228,10 @@ object RelayManager {
                 }
 
                 override fun onClientConnected(peer: String) {
+                    // Silence BLE scanning immediately while streaming so zero 2.4 GHz scans or
+                    // 300ms BroadcastReceiver wakeups interfere with the video tunnel!
+                    BleAutoPilot.stopActiveBleScan(app)
+                    BleAutoPilot.disarmBackgroundBleScan(app)
                     RelayStateHolder.update {
                         it.copy(
                             hostRunning = true,
@@ -244,6 +248,12 @@ object RelayManager {
                             clientConnected = false,
                             connectedPeer = null,
                         )
+                    }
+                    if (hostHandle != 0L && AppSettings.autoPilotBleEnabled(app)) {
+                        BleAutoPilot.startActiveBleScan(app)
+                    }
+                    if (AppSettings.pocketAlwaysReady(app) && AppSettings.autoPilotBleEnabled(app)) {
+                        BleAutoPilot.armBackgroundBleScan(app)
                     }
                 }
 

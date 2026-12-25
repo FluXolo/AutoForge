@@ -58,6 +58,12 @@ object AaServiceDiscovery {
         }
         val prefFps = AppSettings.frameRate(context)
         val effectiveFps = if (prefFps > 0) prefFps else CarScreenInfo.fps.takeIf { it > 0 } ?: 30
+        // In Spare Phone (Car Dongle) mode, prefer native 720p (1280x720) whenever the dongle is
+        // 2.4 GHz-only or running Zero-Recode Passthrough: cuts Wi-Fi bitrate by 2.25x (~2.5-3.8 Mbps
+        // vs 6-12 Mbps for 1080p) and matches 720p car head units 1:1 with zero vertical scaling.
+        val isDongle = AppSettings.deviceRole(context) == AppSettings.DeviceRole.CAR_DONGLE
+        val smart720p = AppSettings.videoDownscale720p(context) ||
+            (isDongle && (!dev.caraalink.relay.RelayManager.is5GHzSupported(context) || AppSettings.effectiveVideoPassthrough(context)))
         val input = JSONObject().apply {
             put("preview", preview)
             put("customWidth", customWh?.first ?: JSONObject.NULL)
@@ -66,7 +72,7 @@ object AaServiceDiscovery {
             put("carScreenIsPortrait", CarScreenInfo.isPortrait ?: JSONObject.NULL)
             put("carWidth", CarScreenInfo.width)
             put("carHeight", CarScreenInfo.height)
-            put("downscale720p", AppSettings.videoDownscale720p(context))
+            put("downscale720p", smart720p)
             put("frameRateHz", effectiveFps)
             put("dpiAuto", AppSettings.videoDpiAuto(context))
             put("dpiManual", AppSettings.manualVideoDpi(context))

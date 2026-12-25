@@ -139,6 +139,20 @@ class CarSession(
                     if (handle == 0L || released) return
                     carEncoderSize = width to height
                     encoder?.release()
+                    encoder = null
+                    // True Hardware Dongle Mode (Zero-Recode Direct H.264 Passthrough):
+                    // Never instantiate MediaCodec encoder or VirtualDisplay on the Spare Phone!
+                    // Raw H.264 NAL units from Main Phone flow straight to car USB in <1ms.
+                    if (AppSettings.effectiveVideoPassthrough(context)) {
+                        directPassthroughActive = true
+                        NativeBridge.carSessionMarkEncoderReady(handle, true)
+                        logger.log("Zero-Recode Dongle Mode: skipped local MediaCodec encoder (${width}x$height @ ${fps}fps)")
+                        if (!autoLaunchedAa) {
+                            autoLaunchedAa = true
+                            openAndroidAuto()
+                        }
+                        return
+                    }
                     val enc = CarVideoEncoder(
                         width,
                         height,
@@ -175,14 +189,7 @@ class CarSession(
 
                 override fun onRequestKeyFrame() {
                     if (directPassthroughActive) {
-                        AaSessionProbe.active?.let { probe ->
-                            probe.requestKeyFrame()
-                            val h = nativeHandle
-                            if (h != 0L) {
-                                // Replay cached SPS/PPS+IDR only if AA takes a moment to emit a new IDR.
-                                probe.attachVideoSink { _, nal -> handleDirectPassthroughFrame(nal) }
-                            }
-                        }
+                        AaSessionProbe.active?.requestKeyFrame()
                     } else {
                         encoder?.requestKeyFrame()
                     }
@@ -423,6 +430,7 @@ class CarSession(
             var targetPort = 0
             var targetLabel = "Main Phone"
             var usePin = true
+            var startedFallbackAutoPilot = false
             while (!released && mayAutoOpenAa(released, display.screen)) {
                 val reversePort = dev.caraalink.relay.AutoPilotWireless.dongleLocalAaPort()
                 if (reversePort > 0) {
@@ -432,7 +440,7 @@ class CarSession(
                     usePin = false
                     break
                 }
-                val found = dev.caraalink.relay.RelayManager.discoverHost(context, 1_500L)
+                val found = dev.caraalink.relay.RelayManager.discoverHost(context, 1_200L)
                 if (found != null) {
                     targetHost = found.ip
                     targetPort = found.port
@@ -440,12 +448,24 @@ class CarSession(
                     usePin = true
                     break
                 }
-                Thread.sleep(500)
+                // If Classic Hotspot Relay wasn't reachable and Auto-Pilot isn't running yet, start it now!
+                if (!startedFallbackAutoPilot && AppSettings.autoPilotEnabled(context) &&
+                    !dev.caraalink.relay.AutoPilotWireless.isDongleActive()
+                ) {
+                    startedFallbackAutoPilot = true
+                    dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(context)
+                }
+                Thread.sleep(400)
             }
             val hostIp = targetHost
             if (hostIp == null || targetPort <= 0 || !mayAutoOpenAa(released, display.screen)) {
                 openingAa = false
                 return@Thread
+            }
+            if (usePin) {
+                // Connected via Classic Hotspot Relay: immediately shut down competing LocalOnlyHotspot,
+                // BLE beacon, and Classic BT RFCOMM offers so 100% of 2.4 GHz airtime goes to AA video!
+                dev.caraalink.relay.AutoPilotWireless.pauseForClassicRelay(context)
             }
             logger.log("openAndroidAuto: connecting via $targetLabel at $hostIp:$targetPort")
             ConnectionStateHolder.update { it.copy(wirelessProtocol = targetLabel) }
@@ -454,7 +474,8 @@ class CarSession(
                 AaSessionProbe.Config(
                     host = hostIp,
                     port = targetPort,
-                    maxAttempts = 8,
+                    maxAttempts = 3,
+                    retryDelayMs = 1_000L,
                     relayPin = if (usePin) AppSettings.relayPin(context) else null,
                 ),
             )
@@ -476,6 +497,14 @@ class CarSession(
     private fun onAaNotResponding() {
         if (!mayAutoOpenAa(released, display.screen)) return
         logger.log("AA handshake retries used up -- server not responding")
+        if (AppSettings.deviceRole(context) == AppSettings.DeviceRole.CAR_DONGLE) {
+            aaWatchdog.postDelayed({
+                if (!released && AaSessionProbe.active == null && mayAutoOpenAa(released, display.screen)) {
+                    openAndroidAuto()
+                }
+            }, 2_500L)
+            return
+        }
         display.showStatus(CarScreen.NOT_RESPONDING)
         AndroidAutoServer.notifyNeedsTap(context, notResponding = true)
         startServerPoll(NOT_RESPONDING_RETRY_MS)
@@ -528,10 +557,11 @@ class CarSession(
         override fun run() {
             logStats()
             val probe = AaSessionProbe.active
-            if (display.mode == CarDisplay.Mode.AA) {
+            if (display.mode == CarDisplay.Mode.AA || directPassthroughActive) {
                 if (probe == null) {
                     logger.log("AA watchdog: session ended on its own -- showing Closed")
                     watchdogRestartStreak = 0
+                    directPassthroughActive = false
                     display.showStatus(CarScreen.CLOSED)
                 } else {
                     val staleMs = System.currentTimeMillis() - probe.lastVideoFrameAt
@@ -603,10 +633,13 @@ class CarSession(
         )
         val myProbe = AaSessionProbe.active
         directAaConfig = config
-        val passthrough = AppSettings.videoPassthrough(context)
+        val passthrough = AppSettings.effectiveVideoPassthrough(context)
         if (passthrough) {
-            logger.log("AA video mode: Direct H.264 Passthrough")
+            directPassthroughActive = true
+            logger.log("AA video mode: Zero-Recode Direct H.264 Passthrough (${config.resolution.width}x${config.resolution.height})")
             myProbe?.attachVideoSink { _, nal -> handleDirectPassthroughFrame(nal) }
+            // Zero VirtualDisplay, zero AaVideoDecoder, zero CarVideoEncoder!
+            return
         }
         display.showAa(
             videoWidth = config.resolution.width,
@@ -655,7 +688,6 @@ class CarSession(
             NativeBridge.carSessionMarkEncoderReady(h, true)
             logger.log("Direct H.264 Passthrough active (${nal.size}B first frame)")
         }
-        PerfStats.recordAaFrame(nal.size)
         val (cfg, frm, hasKey) = splitAnnexBNals(nal)
         if (cfg != null) {
             NativeBridge.carSessionOnEncodedFrame(h, cfg, isConfig = true, isKey = false)

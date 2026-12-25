@@ -316,4 +316,6 @@
     <string name="relay_paired_logs_title">تصدير سجلات الهاتفين</string>
     <string name="relay_paired_logs_summary">يصدّر ملف سجلات باسم دور الهاتف (MAIN / SPARE) مع تقرير فحص الجاهزية للتشخيص السريع.</string>
     <string name="relay_paired_logs_btn">تصدير سجلات هذا الهاتف</string>
+    <string name="dongle_zero_recode_title">وضع قطعة الربط المباشر (بدون إعادة ترميز)</string>
+    <string name="dongle_zero_recode_summary">بدون عكس شاشة أو فك/إعادة ترميز على الهاتف الاحتياطي — يمرّر فيديو 720p/60fps مباشرة من الهاتف الرئيسي إلى USB السيارة بأقل من 1 مللي ثانية</string>
 </resources>

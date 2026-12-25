@@ -119,6 +119,8 @@ object AutoPilotWireless {
 
                 override fun onMainPhoneConnected(peer: String, localAaPort: Int) {
                     reverseLocalAaPort = localAaPort
+                    // Silence 2.4 GHz BLE beacon immediately once connected so 100% of Wi-Fi airtime goes to AA video!
+                    BleAutoPilot.stopBeacon(app)
                     RelayStateHolder.update {
                         it.copy(
                             autoPilotActive = true,
@@ -172,9 +174,61 @@ object AutoPilotWireless {
         startLocalHotspotOrP2p(app, log, pin)
     }
 
-    fun stopDongleAutoPilot(context: Context) {
-        if (!dongleActive.compareAndSet(true, false)) return
+    /**
+     * Called when the Spare Phone connects over Classic Hotspot Relay (e.g., Main Phone's
+     * mobile hotspot). Tears down competing LocalOnlyHotspot, BLE beacon, and Classic BT
+     * RFCOMM retries so 100% of a 2.4 GHz single-antenna chip goes to Android Auto video,
+     * while keeping a low-latency Wi-Fi lock active for the duration of the drive.
+     */
+    fun pauseForClassicRelay(context: Context) {
         val app = context.applicationContext
+        val log = DiagnosticLogger(app, "autopilot-dongle")
+        if (dongleWifiLock?.isHeld != true) {
+            dongleWifiLock = acquireLowLatencyWifiLock(app, "autoforge:dongle-relay")
+        }
+        if (!dongleActive.compareAndSet(true, false)) {
+            BleAutoPilot.stopBeacon(app)
+            return
+        }
+        log.log("Classic Hotspot Relay active -- pausing LocalOnlyHotspot, BLE beacon, and BT retries to eliminate 2.4 GHz interference")
+        BleAutoPilot.stopBeacon(app)
+        offerThread?.interrupt()
+        offerThread = null
+
+        hotspotReservation?.let { runCatching { it.close() } }
+        hotspotReservation = null
+
+        val pm = p2pManager
+        val ch = p2pChannel
+        if (pm != null && ch != null) {
+            runCatching { pm.removeGroup(ch, null) }
+        }
+        p2pManager = null
+        p2pChannel = null
+
+        val h = reverseBridgeHandle
+        reverseBridgeHandle = 0L
+        reverseLocalAaPort = 0
+        if (h != 0L) {
+            NativeBridge.relayReverseBridgeDestroy(h)
+        }
+        RelayStateHolder.update {
+            it.copy(
+                autoPilotActive = false,
+                bleBeaconActive = false,
+                autoPilotStatus = "Streaming via Hotspot Relay (zero BT/BLE interference)",
+            )
+        }
+    }
+
+    fun stopDongleAutoPilot(context: Context) {
+        val app = context.applicationContext
+        if (!dongleActive.compareAndSet(true, false)) {
+            releaseWifiLock(dongleWifiLock)
+            dongleWifiLock = null
+            BleAutoPilot.stopBeacon(app)
+            return
+        }
         val log = DiagnosticLogger(app, "autopilot-dongle")
         log.log("stopping Auto-Pilot Car Dongle mode")
 
@@ -419,9 +473,9 @@ object AutoPilotWireless {
                     continue
                 }
                 val ips = detectLocalApIps()
-                if (ips.isNotEmpty() && ips != lastBeaconIps) {
+                if (ips.isNotEmpty() && (!BleAutoPilot.isBeaconRunning() || ips != lastBeaconIps)) {
                     lastBeaconIps = ips
-                    // Always advertise the AES-256-GCM BLE beacon so Main Phone connects even without Classic BT pairing!
+                    // Advertise AES-256-GCM BLE beacon only while waiting for Main Phone (silenced once connected!).
                     BleAutoPilot.updateBeaconIps(app, ssid, pass, ips, REVERSE_PORT, pin)
                 }
                 // Re-read dynamically every cycle so picking Main Phone in UI takes effect immediately.
@@ -919,6 +973,9 @@ object AutoPilotWireless {
                 }
                 consecutiveFails = 0
                 everConnected = true
+                // Silence all BLE scanning on Main Phone while actively streaming over Wi-Fi!
+                BleAutoPilot.stopActiveBleScan(app)
+                BleAutoPilot.disarmBackgroundBleScan(app)
                 val band = RelayManager.activeWifiBandSummary(app)
                 RelayStateHolder.update {
                     it.copy(
@@ -964,6 +1021,12 @@ object AutoPilotWireless {
             activeOfferKey = null
             RelayStateHolder.update {
                 it.copy(clientConnected = false, connectedPeer = null, wifiBandInfo = null)
+            }
+            if (pocketActive.get() && AppSettings.autoPilotBleEnabled(app)) {
+                BleAutoPilot.startActiveBleScan(app)
+            }
+            if (AppSettings.pocketAlwaysReady(app) && AppSettings.autoPilotBleEnabled(app)) {
+                BleAutoPilot.armBackgroundBleScan(app)
             }
             if (everConnected && HeadUnitAutoStart.enabled(app)) {
                 HeadUnitAutoStart.carGone(app, pocketShizukuToken, stopServer = true)

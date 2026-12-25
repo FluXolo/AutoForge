@@ -315,7 +315,13 @@ class UsbLinkForegroundService : Service() {
             if (AppSettings.deviceRole(this) == AppSettings.DeviceRole.CAR_DONGLE &&
                 AppSettings.autoPilotEnabled(this)
             ) {
-                dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+                // On 2.4 GHz-only spare phones already connected to a Wi-Fi hotspot, let CarSession
+                // check Classic Hotspot Relay first before spinning up a competing LocalOnlyHotspot.
+                val preferExistingWifiFirst = !dev.caraalink.relay.RelayManager.is5GHzSupported(this) &&
+                    dev.caraalink.relay.RelayManager.findWifiNetwork(this) != null
+                if (!preferExistingWifiFirst) {
+                    dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+                }
             }
             begin(accessory)
         }

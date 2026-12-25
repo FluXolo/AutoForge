@@ -95,7 +95,7 @@ impl Default for ServiceDiscoveryConfig {
             touch_height: 720,
             width_margin: 0,
             height_margin: 0,
-            display_name: "rustAAbridge".to_string(),
+            display_name: "AutoForge".to_string(),
             driver_position: AaServiceDiscovery::DRIVER_POSITION_LEFT,
             phone_media_audio: false,
         }
@@ -236,7 +236,7 @@ impl AaServiceDiscovery {
             touch_height: (resolution.height() - height_margin).max(1),
             width_margin,
             height_margin,
-            display_name: "rustAAbridge".to_string(),
+            display_name: "AutoForge".to_string(),
             driver_position: Self::DRIVER_POSITION_LEFT,
             phone_media_audio: input.phone_media_audio,
         }
@@ -346,12 +346,12 @@ impl AaServiceDiscovery {
         let connection_config = ProtobufWriter::new().message(1, &ping).build();
 
         let head_unit_info = ProtobufWriter::new()
-            .string(1, "rustAAbridge")
+            .string(1, "AutoForge")
             .string(2, "Universal")
             .string(3, "2026")
-            .string(4, "rustaabridge")
-            .string(5, "rustAAbridge")
-            .string(6, "rustAAbridge")
+            .string(4, "autoforge")
+            .string(5, "AutoForge")
+            .string(6, "AutoForge")
             .string(7, "1")
             .string(8, "0.1.0")
             .build();

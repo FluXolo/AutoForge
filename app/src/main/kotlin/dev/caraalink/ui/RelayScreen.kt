@@ -78,6 +78,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
     var btEnabled by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
     var autoPilot by remember { mutableStateOf(AppSettings.autoPilotEnabled(context)) }
+    var dongleZeroRecode by remember { mutableStateOf(AppSettings.dongleZeroRecode(context)) }
     var bleBeacon by remember { mutableStateOf(AppSettings.autoPilotBleEnabled(context)) }
     var powerWake by remember { mutableStateOf(AppSettings.dongleAutoWakeOnPower(context)) }
     var pocketAlwaysReady by remember { mutableStateOf(AppSettings.pocketAlwaysReady(context)) }
@@ -119,8 +120,10 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
         } else if (targetRole == AppSettings.DeviceRole.CAR_DONGLE) {
             AppSettings.setDongleAutoWakeOnPower(context, true)
             AppSettings.setDongleKioskDim(context, true)
+            AppSettings.setDongleZeroRecode(context, true)
             powerWake = true
             kioskDim = true
+            dongleZeroRecode = true
             startDongleAutoPilotService(context)
             Toast.makeText(context, context.getString(R.string.setforget_done_dongle), Toast.LENGTH_LONG).show()
         }
@@ -380,6 +383,26 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                     }
 
                     RelayTileCard {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.dongle_zero_recode_title), color = Dash.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                Text(stringResource(R.string.dongle_zero_recode_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = dongleZeroRecode,
+                                onCheckedChange = { on ->
+                                    AppSettings.setDongleZeroRecode(context, on)
+                                    dongleZeroRecode = on
+                                    checkTick++
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

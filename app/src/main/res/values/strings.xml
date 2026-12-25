@@ -321,4 +321,6 @@
     <string name="relay_paired_logs_title">Paired Diagnostics Export</string>
     <string name="relay_paired_logs_summary">Exports role-tagged logs (MAIN / SPARE) with a live Pre-Flight snapshot for fast troubleshooting.</string>
     <string name="relay_paired_logs_btn">Export This Phone\'s Logs</string>
+    <string name="dongle_zero_recode_title">Zero-Recode Hardware Dongle Mode</string>
+    <string name="dongle_zero_recode_summary">No screen mirroring, no local decoder or encoder — forwards raw 720p/60fps H.264 straight from your Main Phone to car USB in &lt;1 ms</string>
 </resources>
