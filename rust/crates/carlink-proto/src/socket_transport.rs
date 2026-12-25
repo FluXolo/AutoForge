@@ -66,7 +66,11 @@ impl SocketStream {
                     let item = {
                         let mut q = s_clone.queue.lock().unwrap_or_else(|e| e.into_inner());
                         while q.items.is_empty() && !s_clone.closed.load(Ordering::SeqCst) {
-                            q = s_clone.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                            let (guard, _) = s_clone
+                                .cv
+                                .wait_timeout(q, std::time::Duration::from_millis(250))
+                                .unwrap_or_else(|e| e.into_inner());
+                            q = guard;
                         }
                         if s_clone.closed.load(Ordering::SeqCst) {
                             break;

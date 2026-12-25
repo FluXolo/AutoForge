@@ -727,7 +727,11 @@ impl QdTransport {
             let item = {
                 let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
                 while q.items.is_empty() && !self.closed.load(Ordering::SeqCst) {
-                    q = self.queue_cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                    let (guard, _) = self
+                        .queue_cv
+                        .wait_timeout(q, Duration::from_millis(250))
+                        .unwrap_or_else(|e| e.into_inner());
+                    q = guard;
                 }
                 if self.closed.load(Ordering::SeqCst) {
                     break;
@@ -802,9 +806,11 @@ impl QdTransport {
         let mut tick = 0usize;
         let mut silent = false;
         while !self.closed.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1000));
-            if self.closed.load(Ordering::SeqCst) {
-                return;
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(100));
+                if self.closed.load(Ordering::SeqCst) {
+                    return;
+                }
             }
             tick += 1;
             let (is_bin, whitelist, streaming, args_at, car_info, frames_sent, video_bytes) = {
@@ -1774,7 +1780,14 @@ impl CarTransport for QdTransport {
         (self.log)(&format!(
             "QD session closed: {reason} (reads={reads} videoFrames={frames})"
         ));
-        self.queue_cv.notify_all();
+        // Lock `self.queue` after setting `closed = true` before notifying `queue_cv`
+        // so `write_loop` can never suffer a lost wakeup and sleep forever.
+        {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.items.clear();
+            q.backlog_bytes = 0;
+            self.queue_cv.notify_all();
+        }
         if let Some(close_io) = self
             .on_close_io
             .lock()
@@ -2324,5 +2337,52 @@ mod tests {
         qd.stop("test close");
         qd.stop("duplicate");
         assert_eq!(vec!["close_io", "on_closed"], *events.lock().unwrap());
+    }
+
+    #[test]
+    fn stress_qd_rapid_start_stop_25x_never_deadlocks_writer() {
+        struct NullSink;
+        impl Write for NullSink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let host = Arc::new(FakeMirrorHost::default());
+        let mut sessions = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let qd = QdTransport::new_wifi(
+                None,
+                Some(Box::new(NullSink)),
+                PhoneDisplayInfo::default(),
+                Arc::clone(&host) as Arc<dyn MirrorHost>,
+                Arc::new(|_| {}),
+                Arc::new(|_, _| {}),
+                Box::new(|_| {}),
+            );
+            qd.start();
+            qd.send_json(QdFrames::TYPE_CMD, r#"{"CMD":"HEARTBEAT"}"#, false);
+            qd.stop("stopped by user");
+            sessions.push(qd);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if sessions.iter().all(|s| Arc::strong_count(s) == 1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for (idx, s) in sessions.iter().enumerate() {
+            assert_eq!(
+                1,
+                Arc::strong_count(s),
+                "session #{idx} leaked writer/timer thread (strong_count={})",
+                Arc::strong_count(s)
+            );
+        }
     }
 }

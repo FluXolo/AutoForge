@@ -220,10 +220,10 @@ pub fn attach_and_call<R>(
     }
 }
 
-/// Attaches a long-lived Rust worker thread to the JVM permanently (with automatic
+/// Attaches a long-lived Rust worker thread to the JVM as a **daemon** thread (with automatic
 /// TLS-based detach on thread exit) on its first call, then reuses `vm.get_env()`
 /// on all subsequent calls to eliminate per-frame ART thread creation/destruction
-/// overhead during 60 fps USB I/O.
+/// overhead during 60 fps USB I/O without ever blocking JVM shutdown.
 pub fn attach_daemon_and_call<R>(
     vm: &JavaVM,
     default: R,
@@ -231,10 +231,10 @@ pub fn attach_daemon_and_call<R>(
 ) -> R {
     let mut env = match vm.get_env() {
         Ok(e) => e,
-        Err(_) => match vm.attach_current_thread_permanently() {
+        Err(_) => match vm.attach_current_thread_as_daemon() {
             Ok(e) => e,
             Err(e) => {
-                error!("attach_current_thread_permanently failed: {e}");
+                error!("attach_current_thread_as_daemon failed: {e}");
                 return default;
             }
         },
