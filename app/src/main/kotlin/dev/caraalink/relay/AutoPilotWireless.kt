@@ -1,6 +1,7 @@
 package dev.caraalink.relay
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
@@ -48,6 +49,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   `WifiNetworkSpecifier` (keeping 5G/4G cellular data 100% active!), and
  *   streams AA over the reverse tunnel.
  */
+@SuppressLint("MissingPermission")
 object AutoPilotWireless {
 
     val AUTOPILOT_BT_UUID: UUID = UUID.fromString("6f4a8b10-5c2d-4a9e-9b7e-0a1b2c3d4e5f")

@@ -43,7 +43,7 @@ fun AboutScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var tapCount by remember { mutableIntStateOf(0) }
 
-    val onEasterTap = {
+    val onEasterTap: () -> Unit = {
         tapCount++
         when (tapCount) {
             4, 5, 6 -> {

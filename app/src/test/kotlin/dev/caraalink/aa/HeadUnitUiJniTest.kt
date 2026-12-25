@@ -42,6 +42,11 @@ class HeadUnitUiJniTest {
     fun updateUrlValidationAllowsOnlyThisRepoReleases() {
         assertTrue(
             NativeBridge.isAllowedUpdateUrl(
+                "https://github.com/FluXolo/AutoForge/releases/download/v3.0.0/AutoForge-v3.0.0-universal.apk",
+            ),
+        )
+        assertTrue(
+            NativeBridge.isAllowedUpdateUrl(
                 "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.1.0/rustAAbridge-v2.1.0-universal.apk",
             ),
         )
