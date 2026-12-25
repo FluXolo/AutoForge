@@ -65,6 +65,8 @@ class UsbLinkForegroundService : Service() {
     // up instead of retrying forever.
     private var transportReconnectAttempts = 0
     private var transportReconnectRunnable: Runnable? = null
+    private var lastCableAttachElapsedMs = 0L
+    private var lastCableAccessoryKey: String? = null
     private var stopping = false
 
     private val wirelessLog by lazy { DiagnosticLogger(this, "wireless") }
@@ -98,7 +100,12 @@ class UsbLinkForegroundService : Service() {
     // reconnect loop, notification gone.
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.i(TAG, "USB_ACCESSORY_DETACHED -- stopping in 30s unless reattached")
+            Log.i(TAG, "USB_ACCESSORY_DETACHED -- cancelling pending reconnects and stopping in 30s unless reattached")
+            // Never hammer openAccessory() against an unplugged cable.
+            transportReconnectRunnable?.let { handler.removeCallbacks(it) }
+            transportReconnectRunnable = null
+            transportReconnectAttempts = 0
+            dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this@UsbLinkForegroundService)
             detachStopRunnable?.let { handler.removeCallbacks(it) }
             val runnable = Runnable {
                 Log.i(TAG, "detachStopRunnable: still unplugged after 30s, stopping")
@@ -168,6 +175,27 @@ class UsbLinkForegroundService : Service() {
                 stopping = true
                 stopSelfCleanly()
             }
+            ACTION_START_AUTOPILOT_DONGLE -> {
+                startForegroundWithMic(wireless = false, needMic = false)
+                acquireWakeLock()
+                dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+            }
+            ACTION_PREWARM_AA -> {
+                Log.i(TAG, "onStartCommand: ACTION_PREWARM_AA")
+                startForegroundWithMic(wireless = false, needMic = false)
+                Thread({
+                    runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this) }
+                    handler.post {
+                        if (session == null && !pocketRelayMode && !wirelessQdMode) {
+                            stopSelfCleanly()
+                        }
+                    }
+                }, "AA-prewarm").start()
+            }
+            ACTION_FORCE_RESET_CAR_LINK -> {
+                Log.i(TAG, "onStartCommand: ACTION_FORCE_RESET_CAR_LINK")
+                forceResetCarLink()
+            }
             ACTION_RESTART_AA -> {
                 Log.i(TAG, "onStartCommand: ACTION_RESTART_AA")
                 session?.restartAndroidAuto()
@@ -188,6 +216,20 @@ class UsbLinkForegroundService : Service() {
             return
         }
         Log.i(TAG, "handleStart: ${intent.action} with accessory=${accessory.manufacturer}/${accessory.model}")
+        val accKey = "${accessory.manufacturer}:${accessory.model}:${accessory.version}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val snapPhase = ConnectionStateHolder.snapshot.phase
+        if (session != null && !stopping && accKey == lastCableAccessoryKey &&
+            (now - lastCableAttachElapsedMs < 2_500L ||
+                snapPhase == ConnectionPhase.ATTACHED || snapPhase == ConnectionPhase.STREAMING)
+        ) {
+            Log.i(TAG, "handleStart: ignoring duplicate attach for active session ($accKey)")
+            detachStopRunnable?.let { handler.removeCallbacks(it) }
+            detachStopRunnable = null
+            return
+        }
+        lastCableAccessoryKey = accKey
+        lastCableAttachElapsedMs = now
         pendingAccessory = accessory
         wirelessQdMode = false
         qdRearmRunnable?.let { handler.removeCallbacks(it) }
@@ -221,6 +263,11 @@ class UsbLinkForegroundService : Service() {
         if (started) {
             dev.caraalink.aa.HeadUnitAutoStart.carConnected(shizukuServiceToken)
             acquireWakeLock()
+            if (AppSettings.deviceRole(this) == AppSettings.DeviceRole.CAR_DONGLE &&
+                AppSettings.autoPilotEnabled(this)
+            ) {
+                dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+            }
             begin(accessory)
         }
     }
@@ -277,7 +324,8 @@ class UsbLinkForegroundService : Service() {
         session = null
         ConnectionStateHolder.removeListener(stateListener)
         dev.caraalink.relay.RelayStateHolder.removeListener(relayListener)
-        dev.caraalink.relay.RelayManager.stopHost()
+        dev.caraalink.relay.RelayManager.stopHost(this)
+        dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
         detachStopRunnable?.let { handler.removeCallbacks(it) }
         detachStopRunnable = null
         runCatching { unregisterReceiver(detachReceiver) }
@@ -312,9 +360,9 @@ class UsbLinkForegroundService : Service() {
      * Android 14 refuses a microphone-typed start from the background (transport reconnects run there),
      * so fall back to connectedDevice alone rather than failing the session.
      */
-    private fun startForegroundWithMic(wireless: Boolean = false) {
+    private fun startForegroundWithMic(wireless: Boolean = false, needMic: Boolean = true) {
         val notification = buildNotification(ConnectionStateHolder.snapshot)
-        val micGranted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val micGranted = needMic && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         // Wi-Fi Direct scans count as location access up to Android 12, so a reconnect mid-drive needs this type.
         val location = if (wireless && needsLocationForWifiDirect() && hasFineLocation()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         // The microphone type only exists from Android 11; on 10 it's an undeclared type and throws.
@@ -328,7 +376,7 @@ class UsbLinkForegroundService : Service() {
                 Log.w(TAG, "startForeground with microphone refused -- retrying connectedDevice only", e)
             }
         }
-        phoneLog.log("service started without microphone (permission=$micGranted)")
+        phoneLog.log("service started without microphone (permission=$micGranted, requested=$needMic)")
         startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or location)
     }
 
@@ -367,7 +415,7 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun beginWirelessQd() {
-        startForegroundWithMic(wireless = false)
+        startForegroundWithMic(wireless = false, needMic = false)
         if (ConnectionStateHolder.snapshot.link == CarLink.CABLE) {
             wirelessLog.log("start wireless QD ignored: cable session active")
             if (session == null) stopSelfCleanly()
@@ -393,10 +441,13 @@ class UsbLinkForegroundService : Service() {
             )
         }
         startWirelessQdSession()
+        armWirelessTimeout(QD_SEARCH_TIMEOUT_MS) {
+            if (!wirelessStreamed && wirelessQdMode) endWireless(WirelessPhase.NOT_FOUND)
+        }
     }
 
     private fun beginPocketRelay() {
-        startForegroundWithMic(wireless = false)
+        startForegroundWithMic(wireless = false, needMic = false)
         if (ConnectionStateHolder.snapshot.link == CarLink.CABLE) {
             wirelessLog.log("start pocket relay ignored: cable session active")
             if (session == null) stopSelfCleanly()
@@ -672,6 +723,32 @@ class UsbLinkForegroundService : Service() {
         }
     }
 
+    private fun forceResetCarLink() {
+        transportReconnectRunnable?.let { handler.removeCallbacks(it) }
+        transportReconnectRunnable = null
+        transportReconnectAttempts = 0
+        dev.caraalink.aa.AaSessionProbe.active?.stop()
+        val old = session
+        session = null
+        old?.stop()
+        val acc = pendingAccessory
+        if (acc == null) {
+            ConnectionStateHolder.update {
+                it.copy(phase = ConnectionPhase.DISCONNECTED, link = CarLink.NONE, lastError = null)
+            }
+            stopSelfCleanly()
+            return
+        }
+        ConnectionStateHolder.update {
+            it.copy(phase = ConnectionPhase.RECONNECTING, lastError = null)
+        }
+        handler.postDelayed({
+            if (!stopping && pendingAccessory != null) {
+                beginSession(acc, fresh = true)
+            }
+        }, 800L)
+    }
+
     private fun cleanUp() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
@@ -679,7 +756,8 @@ class UsbLinkForegroundService : Service() {
         qdRearmRunnable = null
         wirelessQdMode = false
         pocketRelayMode = false
-        dev.caraalink.relay.RelayManager.stopHost()
+        dev.caraalink.relay.RelayManager.stopHost(this)
+        dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
         closeWireless(disconnect = true)
         session?.stop()
         session = null
@@ -785,6 +863,7 @@ class UsbLinkForegroundService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val OPEN_TO_RECONNECT_ID = 4
         private const val SEARCH_TIMEOUT_MS = 30_000L
+        private const val QD_SEARCH_TIMEOUT_MS = 120_000L
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val RECONNECT_WINDOW_MS = 120_000L
         private const val HELLO_WAIT_MS = 3_000L
@@ -809,6 +888,9 @@ class UsbLinkForegroundService : Service() {
         const val ACTION_START_WIRELESS_QD = "dev.caraalink.service.action.START_WIRELESS_QD"
         const val ACTION_START_POCKET_RELAY = "dev.caraalink.service.action.START_POCKET_RELAY"
         const val ACTION_STOP_POCKET_RELAY = "dev.caraalink.service.action.STOP_POCKET_RELAY"
+        const val ACTION_START_AUTOPILOT_DONGLE = "dev.caraalink.service.action.START_AUTOPILOT_DONGLE"
+        const val ACTION_PREWARM_AA = "dev.caraalink.service.action.PREWARM_AA"
+        const val ACTION_FORCE_RESET_CAR_LINK = "dev.caraalink.service.action.FORCE_RESET_CAR_LINK"
         const val ACTION_RESTART_AA = "dev.caraalink.service.action.RESTART_AA"
         const val EXTRA_CAR_ADDRESS = "car_address"
         const val EXTRA_CAR_NAME = "car_name"

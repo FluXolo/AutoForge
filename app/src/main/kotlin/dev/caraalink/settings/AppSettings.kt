@@ -83,7 +83,9 @@ object AppSettings {
         prefs(context).edit().putString("video_frame_rate", fps.toString()).apply()
 
     fun videoBitrateKbps(context: Context): Int =
-        prefs(context).getString("video_bitrate_kbps", "8000")?.toIntOrNull() ?: 8000
+        prefs(context).getString("video_bitrate_kbps", "0")?.toIntOrNull() ?: 0
+    fun setVideoBitrateKbps(context: Context, kbps: Int) =
+        prefs(context).edit().putString("video_bitrate_kbps", kbps.toString()).apply()
 
     /**
      * Auto-detect replicates the exact formula CarDisplay.attach() already
@@ -294,11 +296,42 @@ object AppSettings {
     fun setShizukuStopDelaySec(context: Context, sec: Int) =
         prefs(context).edit().putString("shizuku_stop_delay_sec", sec.toString()).apply()
 
+    fun autoSearchWireless(context: Context): Boolean =
+        prefs(context).getBoolean("auto_search_wireless", false)
+    fun setAutoSearchWireless(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("auto_search_wireless", value).apply()
+
+    fun btPrewarmAa(context: Context): Boolean =
+        prefs(context).getBoolean("bt_prewarm_aa", false)
+    fun setBtPrewarmAa(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("bt_prewarm_aa", value).apply()
+
+    fun autoPilotEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("autopilot_enabled", true)
+    fun setAutoPilotEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("autopilot_enabled", value).apply()
+
+    fun donglePairedMainName(context: Context): String? =
+        prefs(context).getString("dongle_paired_main_name", null)?.takeIf { it.isNotBlank() }
+    fun donglePairedMainAddress(context: Context): String? =
+        prefs(context).getString("dongle_paired_main_address", null)?.takeIf { it.isNotBlank() }
+    fun setDonglePairedMainDevice(context: Context, name: String?, address: String?) {
+        prefs(context).edit()
+            .putString("dongle_paired_main_name", name)
+            .putString("dongle_paired_main_address", address)
+            .apply()
+    }
+
+    fun dongleKioskDim(context: Context): Boolean =
+        prefs(context).getBoolean("dongle_kiosk_dim", true)
+    fun setDongleKioskDim(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("dongle_kiosk_dim", value).apply()
+
     fun resetAdvancedToDefaults(context: Context) {
         prefs(context).edit()
             .putBoolean("video_passthrough", false)
             .putString("video_frame_rate", "0")
-            .putString("video_bitrate_kbps", "8000")
+            .putString("video_bitrate_kbps", "0")
             .putBoolean("adaptive_bitrate", true)
             .putBoolean("h264_high_profile", false)
             .putBoolean("video_downscale_720p", false)

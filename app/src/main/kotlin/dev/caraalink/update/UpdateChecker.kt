@@ -30,7 +30,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Checks `FluXolo/AA-Bridge-Rust` latest tagged Release for a newer build,
+ * Checks `FluXolo/AutoForge` latest tagged Release for a newer build,
  * verifies the downloaded APK's package ID, version code, and signing certificate
  * against the installed app, and installs either silently via Shizuku (if opted in)
  * or via Android's standard installer prompt.
@@ -38,7 +38,7 @@ import java.security.MessageDigest
 object UpdateChecker {
 
     private const val OWNER = "FluXolo"
-    private const val REPO = "AA-Bridge-Rust"
+    private const val REPO = "AutoForge"
     private const val CHANNEL_ID = "app_updates"
     private const val NOTIFICATION_ID = 4
 
@@ -125,7 +125,7 @@ object UpdateChecker {
         dest.delete()
         val request = DownloadManager.Request(Uri.parse(apkUrl))
             .setTitle(title)
-            .setDescription("Downloading rustAAbridge update")
+            .setDescription("Downloading AutoForge update")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(dest))
         val manager = appContext.getSystemService(DownloadManager::class.java)

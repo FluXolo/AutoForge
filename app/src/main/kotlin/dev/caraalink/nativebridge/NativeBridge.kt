@@ -41,12 +41,25 @@ interface CarSessionCallback {
     fun onMirrorFrameDropped(count: Long)
 }
 
+interface UsbIoBridge {
+    fun read(maxLen: Int): ByteArray?
+    fun write(data: ByteArray): Boolean
+    fun close()
+}
+
 interface RelayHostCallback {
     fun onLog(line: String)
     fun isAaServerRunning(): Boolean
     fun onNeedsAaServer()
     fun onClientConnected(peer: String)
     fun onClientDisconnected(peer: String)
+    fun onBadPin(peer: String)
+}
+
+interface ReverseBridgeCallback {
+    fun onLog(line: String)
+    fun onMainPhoneConnected(peer: String, localAaPort: Int)
+    fun onMainPhoneDisconnected(peer: String)
     fun onBadPin(peer: String)
 }
 
@@ -168,6 +181,7 @@ object NativeBridge {
     // ---- Car Session ----
     @JvmStatic external fun carSessionCreate(deviceJson: String, callback: CarSessionCallback): Long
     @JvmStatic external fun carSessionStartCable(handle: Long, isQd: Boolean, fd: Int): Boolean
+    @JvmStatic external fun carSessionStartCableIo(handle: Long, isQd: Boolean, usbIo: UsbIoBridge): Boolean
     @JvmStatic external fun carSessionStartWireless(handle: Long): Boolean
     @JvmStatic external fun carSessionStartWirelessQd(handle: Long): Boolean
     @JvmStatic external fun carSessionStop(handle: Long)
@@ -188,4 +202,10 @@ object NativeBridge {
     @JvmStatic external fun relayHostDestroy(handle: Long)
     @JvmStatic external fun relayHostIsClientConnected(handle: Long): Boolean
     @JvmStatic external fun relayDiscoverHostJson(gatewayHint: String?, savedIp: String?, timeoutMs: Long): String?
+    @JvmStatic external fun relayPinDigestHex(pin: String): String
+    @JvmStatic external fun relayReverseBridgeStart(pin: String, callback: ReverseBridgeCallback): Long
+    @JvmStatic external fun relayReverseBridgeLocalPort(handle: Long): Int
+    @JvmStatic external fun relayReverseBridgeIsConnected(handle: Long): Boolean
+    @JvmStatic external fun relayReverseBridgeDestroy(handle: Long)
+    @JvmStatic external fun relayReverseClientRunFd(fd: Int, pin: String, aaPort: Int): Int
 }

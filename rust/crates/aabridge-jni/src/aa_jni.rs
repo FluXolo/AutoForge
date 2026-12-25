@@ -118,15 +118,31 @@ pub(crate) fn remove_aa_session(handle: i64) -> Option<Arc<AaSession>> {
 
 struct JniAaCallbacks {
     vm: JavaVM,
-    callback: GlobalRef,
+    callback: Option<GlobalRef>,
+}
+
+impl Drop for JniAaCallbacks {
+    fn drop(&mut self) {
+        if let Some(gref) = self.callback.take() {
+            let _guard = self.vm.attach_current_thread();
+            drop(gref);
+        }
+    }
+}
+
+impl JniAaCallbacks {
+    fn cb_ref(&self) -> Option<&GlobalRef> {
+        self.callback.as_ref()
+    }
 }
 
 impl AaSessionCallbacks for JniAaCallbacks {
     fn log(&self, line: &str) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             let s = make_jstring_arg(env, Some(line))?;
             env.call_method(
-                self.callback.as_obj(),
+                cb.as_obj(),
                 "onLog",
                 "(Ljava/lang/String;)V",
                 &[JValue::Object(&s)],
@@ -136,11 +152,12 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn log_bytes(&self, direction: &str, bytes: &[u8]) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             let dir = make_jstring_arg(env, Some(direction))?;
             let arr = JObject::from(env.byte_array_from_slice(bytes)?);
             env.call_method(
-                self.callback.as_obj(),
+                cb.as_obj(),
                 "onLogBytes",
                 "(Ljava/lang/String;[B)V",
                 &[JValue::Object(&dir), JValue::Object(&arr)],
@@ -150,9 +167,12 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn verbose_logging(&self) -> bool {
+        let Some(cb) = self.cb_ref() else {
+            return false;
+        };
         attach_and_call(&self.vm, false, |env| {
             let v = env
-                .call_method(self.callback.as_obj(), "isVerboseLogging", "()Z", &[])?
+                .call_method(cb.as_obj(), "isVerboseLogging", "()Z", &[])?
                 .z()?;
             Ok(v)
         })
@@ -163,9 +183,10 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn night_mode(&self) -> Option<bool> {
+        let cb = self.cb_ref()?;
         attach_and_call(&self.vm, None, |env| {
             let v = env
-                .call_method(self.callback.as_obj(), "getNightMode", "()I", &[])?
+                .call_method(cb.as_obj(), "getNightMode", "()I", &[])?
                 .i()?;
             Ok(match v {
                 0 => Some(false),
@@ -176,19 +197,25 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn bypass_driving_lock(&self) -> bool {
+        let Some(cb) = self.cb_ref() else {
+            return true;
+        };
         attach_and_call(&self.vm, true, |env| {
             let v = env
-                .call_method(self.callback.as_obj(), "isBypassDrivingLock", "()Z", &[])?
+                .call_method(cb.as_obj(), "isBypassDrivingLock", "()Z", &[])?
                 .z()?;
             Ok(v)
         })
     }
 
     fn resolve_discovery_config(&self) -> ServiceDiscoveryConfig {
+        let Some(cb) = self.cb_ref() else {
+            return ServiceDiscoveryConfig::default();
+        };
         attach_and_call(&self.vm, ServiceDiscoveryConfig::default(), |env| {
             let obj = env
                 .call_method(
-                    self.callback.as_obj(),
+                    cb.as_obj(),
                     "resolveDiscoveryConfigJson",
                     "()Ljava/lang/String;",
                     &[],
@@ -207,24 +234,27 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn on_established(&self) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
-            env.call_method(self.callback.as_obj(), "onEstablished", "()V", &[])?;
+            env.call_method(cb.as_obj(), "onEstablished", "()V", &[])?;
             Ok(())
         });
     }
 
     fn on_gave_up(&self) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
-            env.call_method(self.callback.as_obj(), "onGaveUp", "()V", &[])?;
+            env.call_method(cb.as_obj(), "onGaveUp", "()V", &[])?;
             Ok(())
         });
     }
 
     fn on_video_frame(&self, timestamp_us: i64, nal: &[u8]) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             let arr = JObject::from(env.byte_array_from_slice(nal)?);
             env.call_method(
-                self.callback.as_obj(),
+                cb.as_obj(),
                 "onVideoFrame",
                 "(J[B)V",
                 &[JValue::Long(timestamp_us), JValue::Object(&arr)],
@@ -234,10 +264,11 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn on_audio_codec_config(&self, csd0: &[u8]) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             let arr = JObject::from(env.byte_array_from_slice(csd0)?);
             env.call_method(
-                self.callback.as_obj(),
+                cb.as_obj(),
                 "onAudioCodecConfig",
                 "([B)V",
                 &[JValue::Object(&arr)],
@@ -247,10 +278,11 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn on_audio_frame(&self, frame: &[u8]) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             let arr = JObject::from(env.byte_array_from_slice(frame)?);
             env.call_method(
-                self.callback.as_obj(),
+                cb.as_obj(),
                 "onAudioFrame",
                 "([B)V",
                 &[JValue::Object(&arr)],
@@ -260,22 +292,25 @@ impl AaSessionCallbacks for JniAaCallbacks {
     }
 
     fn on_audio_stop(&self) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
-            env.call_method(self.callback.as_obj(), "onAudioStop", "()V", &[])?;
+            env.call_method(cb.as_obj(), "onAudioStop", "()V", &[])?;
             Ok(())
         });
     }
 
     fn on_mic_start(&self) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
-            env.call_method(self.callback.as_obj(), "onMicStart", "()V", &[])?;
+            env.call_method(cb.as_obj(), "onMicStart", "()V", &[])?;
             Ok(())
         });
     }
 
     fn on_mic_stop(&self) {
+        let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
-            env.call_method(self.callback.as_obj(), "onMicStop", "()V", &[])?;
+            env.call_method(cb.as_obj(), "onMicStop", "()V", &[])?;
             Ok(())
         });
     }
@@ -355,7 +390,7 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_aaSessionCre
 
         let cb = Arc::new(JniAaCallbacks {
             vm,
-            callback: global_cb,
+            callback: Some(global_cb),
         });
         let session = AaSession::new(cfg, identity, cb);
         insert_aa_session(session)

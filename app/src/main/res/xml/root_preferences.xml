@@ -38,8 +38,9 @@
         <EditTextPreference
             android:key="video_bitrate_kbps"
             android:title="Video bitrate (kbps)"
+            android:summary="0 = Auto (match car request with 15% headroom, 3.5–6.0 Mbps)"
             android:inputType="number"
-            android:defaultValue="8000" />
+            android:defaultValue="0" />
         <SwitchPreferenceCompat
             android:key="adaptive_bitrate"
             android:title="Adaptive bitrate"
@@ -121,7 +122,7 @@
         <SwitchPreferenceCompat
             android:key="auto_minimize_on_stream"
             android:title="Auto-minimize when streaming"
-            android:summary="Move rustAAbridge to the background once Android Auto starts"
+            android:summary="Move AutoForge to the background once Android Auto starts"
             android:defaultValue="true" />
         <ListPreference
             android:key="aa_fill_mode"

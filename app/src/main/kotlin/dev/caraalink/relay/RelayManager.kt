@@ -25,6 +25,8 @@ data class RelayUiState(
     val connectedPeer: String? = null,
     val lastError: String? = null,
     val discoveredHost: DiscoveredRelayHost? = null,
+    val autoPilotActive: Boolean = false,
+    val autoPilotStatus: String? = null,
 )
 
 object RelayStateHolder {
@@ -157,18 +159,22 @@ object RelayManager {
         RelayStateHolder.update {
             it.copy(hostRunning = true, clientConnected = false, connectedPeer = null, lastError = null)
         }
+        AutoPilotWireless.startPocketAutoPilotListener(app)
         return true
     }
 
     @Synchronized
-    fun stopHost() {
+    fun stopHost(context: Context? = null) {
         val h = hostHandle
         hostHandle = 0L
         if (h != 0L) {
             NativeBridge.relayHostDestroy(h)
         }
+        if (context != null) {
+            AutoPilotWireless.stopPocketAutoPilotListener(context)
+        }
         RelayStateHolder.update {
-            it.copy(hostRunning = false, clientConnected = false, connectedPeer = null)
+            it.copy(hostRunning = false, clientConnected = false, connectedPeer = null, autoPilotActive = false, autoPilotStatus = null)
         }
     }
 }

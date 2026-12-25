@@ -26,7 +26,7 @@
     <string name="home_choose_car">اختيار سيارة أخرى</string>
     <string name="home_found_nearby">تم العثور على %1$s بالقرب منك</string>
     <string name="home_wifi_off_title">شغّل الواي فاي</string>
-    <string name="home_wifi_off_body">يحتاج rustAAbridge إلى تشغيل الواي فاي للوصول إلى سيارتك. لا داعي للاتصال بأي شبكة.</string>
+    <string name="home_wifi_off_body">يحتاج AutoForge إلى تشغيل الواي فاي للوصول إلى سيارتك. لا داعي للاتصال بأي شبكة.</string>
     <string name="home_wifi_settings">إعدادات الواي فاي</string>
     <string name="home_disconnect">قطع الاتصال</string>
     <string name="home_send_logs">إرسال السجلات</string>
@@ -55,14 +55,14 @@
     <string name="setup_server_title">شغّل خادم Android Auto</string>
     <string name="setup_server_body">اضغط ⋮، ثم Start head unit server.</string>
     <string name="setup_car_title">اتصل بسيارتك</string>
-    <string name="setup_car_body">وصّل الكابل، ثم اختر rustAAbridge و«دائمًا». أو اتصل بدون كابل.</string>
+    <string name="setup_car_body">وصّل الكابل، ثم اختر AutoForge و«دائمًا». أو اتصل بدون كابل.</string>
     <string name="nearby_title">السيارات القريبة</string>
     <string name="nearby_looking">جارٍ البحث عن سيارتك…</string>
     <string name="nearby_tap">اضغط للاتصال</string>
     <string name="nearby_your_car">سيارتك</string>
     <string name="nearby_hint">لا تظهر؟ تأكد أن شاشة السيارة تعمل وتعرض صفحة ربط الهاتف.</string>
     <string name="nearby_permission_title">السماح بالأجهزة القريبة</string>
-    <string name="nearby_permission_body">يحتاج rustAAbridge إلى إذن الأجهزة القريبة للعثور على سيارتك.</string>
+    <string name="nearby_permission_body">يحتاج AutoForge إلى إذن الأجهزة القريبة للعثور على سيارتك.</string>
     <string name="settings_wireless_car">السيارة اللاسلكية</string>
     <string name="settings_forget">إزالة</string>
     <string name="settings_updates">البحث عن تحديثات</string>
@@ -83,7 +83,7 @@
     <string name="settings_startup_message_empty">الافتراضية (جارٍ تشغيل Android Auto…)</string>
     <string name="settings_startup_message_hint">الرسالة التي تظهر على شاشة السيارة أثناء البدء</string>
     <string name="settings_auto_minimize">تصغير تلقائي عند بدء البث</string>
-    <string name="settings_auto_minimize_summary">نقل rustAAbridge للخلفية تلقائيًا بعد تشغيل Android Auto</string>
+    <string name="settings_auto_minimize_summary">نقل AutoForge للخلفية تلقائيًا بعد تشغيل Android Auto</string>
     <string name="save">حفظ</string>
     <string name="cancel">إلغاء</string>
     <string name="clear">مسح</string>
@@ -92,7 +92,7 @@
     <string name="help_tap_q">Android Auto يحتاج لضغطة</string>
     <string name="help_tap_a">يتوقف خادم Android Auto عند إعادة تشغيل الهاتف. اضغط على الإشعار، ثم ⋮ ← Start head unit server.</string>
     <string name="help_ask_q">الهاتف يسألني أي تطبيق أفتح</string>
-    <string name="help_ask_a">اختر rustAAbridge ثم «دائمًا». لن يسألك مرة أخرى.</string>
+    <string name="help_ask_a">اختر AutoForge ثم «دائمًا». لن يسألك مرة أخرى.</string>
     <string name="help_setup_again">إعادة الإعداد</string>
     <string name="made_by">من تطوير Fluxolo</string>
     <string name="about_credit">مبني على CarAALink من تطوير JObersi10</string>
@@ -107,7 +107,7 @@
     <string name="fgs_reconnecting_wireless">جارٍ إعادة الاتصال بـ %1$s…</string>
     <string name="fgs_waiting_qd_wifi">بانتظار اتصال QDLink عبر واي فاي 2.4 GHz…</string>
     <string name="fgs_restart_aa">إعادة تشغيل AA</string>
-    <string name="wireless_open_to_reconnect">افتح rustAAbridge لإعادة الاتصال بـ %1$s</string>
+    <string name="wireless_open_to_reconnect">افتح AutoForge لإعادة الاتصال بـ %1$s</string>
     <string name="nav_wireless">لاسلكي</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="nav_logs">السجلات</string>
@@ -218,7 +218,7 @@
     <string name="relay_found_host">تم العثور على %1$s (%2$s)</string>
     <string name="relay_not_found_host">لم يتم العثور على الهاتف الرئيسي بعد. تأكد من الاتصال بنقطة اتصال الهاتف الرئيسي وتشغيل البث عليه.</string>
     <string name="relay_dongle_steps_title">إعداد الهاتف الاحتياطي (مرة واحدة)</string>
-    <string name="relay_dongle_steps_body">1. وصّل واي فاي هذا الهاتف الاحتياطي بنقطة اتصال هاتفك الرئيسي.\n2. أدخل نفس رمز الـ 4 أرقام الظاهر على الهاتف الرئيسي.\n3. وصّل الهاتف الاحتياطي بكابل USB في السيارة واختر rustAAbridge ← دائمًا ثم افتح QDLink على شاشة السيارة.</string>
+    <string name="relay_dongle_steps_body">1. وصّل واي فاي هذا الهاتف الاحتياطي بنقطة اتصال هاتفك الرئيسي (أو فعّل التبديل التلقائي أعلاه).\n2. أدخل نفس رمز الـ 4 أرقام الظاهر على الهاتف الرئيسي.\n3. وصّل الهاتف الاحتياطي بكابل USB في السيارة واختر AutoForge ← دائمًا ثم افتح QDLink على شاشة السيارة.</string>
     <string name="relay_builtin_wifi_title">سيارتي تدعم واي فاي مدمج</string>
     <string name="relay_builtin_wifi_summary">البحث عن CarbitLink Wi-Fi Direct أو تشغيل QDLink Wi-Fi</string>
     <string name="relay_builtin_wifi_open">فتح</string>
@@ -230,4 +230,48 @@
     <string name="home_pocket_idle_body">جاهز · رمز %1$s. شغّل نقطة الاتصال ثم اضغط تشغيل البث (أو اربطه ببلوتوث السيارة).</string>
     <string name="home_dongle_idle_body">وضع دونجل السيارة · رمز %1$s. وصّل هذا الهاتف بكابل USB في السيارة للبدء.</string>
     <string name="home_open_relay_setup">اللاسلكي والهاتف الاحتياطي</string>
+
+    <!-- AutoForge v3.0.0 additions -->
+    <string name="tile_qs_aa_server">خادم AA</string>
+    <string name="tile_qs_working">جارٍ التنفيذ…</string>
+
+    <string name="easter_wordmark_toast">مبني بلغة Rust · AutoForge v3.0.0</string>
+    <string name="easter_countdown">تبقّت %1$d ضغطات لفتح أسرار المحرك…</string>
+    <string name="easter_origins_title">أصول AutoForge</string>
+    <string name="easter_origins_body">من تطوير Fluxolo بنواة Rust كاملة — تقديرًا للمطورين الذين ألهموا الفكرة:\n\n• JObersi10 — مبتكر CarAALink، أول من أثبت إمكانية تشغيل Android Auto عبر شاشات ربط الهاتف.\n• علي مورجان (alimorgaan) — من أوائل من طوروا واختبروا نسخ المجتمع.\n• إياد (Trabiz0) — مطور AA-Bridge الذي طوّر تجربة الجسر على أندرويد.\n\nبدون إعلانات. بدون مدفوعات. بدون تتبع. كود مفتوح المصدر لكل سائق.</string>
+
+    <string name="home_server_card_title">خادم Android Auto</string>
+    <string name="home_server_working">جارٍ تحديث الخادم…</string>
+    <string name="home_server_btn_open">فتح AA</string>
+    <string name="home_server_btn_start">تشغيل</string>
+    <string name="home_server_btn_stop">إيقاف</string>
+    <string name="home_force_reset_link">إعادة تعيين اتصال السيارة</string>
+    <string name="home_force_reset_done">تمت إعادة التعيين — افصل الكابل وأعد توصيله عند الحاجة</string>
+
+    <string name="settings_cat_connection">الاتصال واللاسلكي</string>
+    <string name="settings_cat_aa">Android Auto والقيادة</string>
+    <string name="settings_cat_display">العرض والراحة</string>
+    <string name="settings_cat_advanced">إعدادات متقدمة</string>
+    <string name="settings_cat_app">التطبيق والدعم</string>
+    <string name="settings_auto_search_wireless_title">البحث التلقائي عن السيارات اللاسلكية</string>
+    <string name="settings_auto_search_wireless_summary">يبحث تلقائيًا عن واي فاي السيارة عند فتح التطبيق أو اتصال البلوتوث (أوقفه للسيارات السلكية فقط)</string>
+    <string name="settings_bt_prewarm_title">تجهيز خادم AA عند اتصال بلوتوث السيارة</string>
+    <string name="settings_bt_prewarm_summary">يشغّل خادم Android Auto بصمت عبر Shizuku فور اتصال بلوتوث السيارة</string>
+
+    <string name="adv_cat_video">الفيديو والأداء</string>
+    <string name="adv_cat_compat">التوافق والبروتوكولات</string>
+    <string name="adv_cat_recovery">الاستعادة</string>
+    <string name="adv_bitrate_title">معدل البت للفيديو</string>
+    <string name="adv_bitrate_auto">تلقائي (مطابقة السيارة · 3.5–6.0 ميجابت)</string>
+
+    <string name="autopilot_toggle_title">التبديل اللاسلكي التلقائي (Auto-Pilot)</string>
+    <string name="autopilot_toggle_summary">يربط الهاتف الرئيسي والاحتياطي تلقائيًا عبر البلوتوث وواي فاي محلي مع إبقاء بيانات 4G/5G تعمل</string>
+    <string name="autopilot_pick_main_bt_title">اختر الهاتف الرئيسي المقترن</string>
+    <string name="autopilot_main_bt_label">بلوتوث الهاتف الرئيسي: %1$s</string>
+    <string name="autopilot_main_bt_none">غير محدد — اضغط لاختيار هاتفك الرئيسي</string>
+    <string name="autopilot_kiosk_title">تخفيض سطوع الهاتف الاحتياطي</string>
+    <string name="autopilot_kiosk_summary">يخفض إضاءة الشاشة أثناء البث لتقليل حرارة الهاتف داخل السيارة</string>
+    <string name="autopilot_routines_btn">دليل أوضاع وروتينات سامسونج</string>
+    <string name="autopilot_routines_title">إعداد روتين تلقائي بالكامل</string>
+    <string name="autopilot_routines_body">لتشغيل أسرع بدون لمس على هواتف سامسونج (One UI):\n\n1. افتح الإعدادات ← الأوضاع والروتينات ← الروتينات ← +.\n2. الشرط (IF): جهاز بلوتوث ← اختر سيارتك.\n3. الإجراء (THEN): تشغيل نقطة الاتصال (اختياري كبديل) وفتح AutoForge.\n4. عند فصل البلوتوث: إيقاف نقطة الاتصال.\n\nمع تفعيل Auto-Pilot، يستخدم الهاتف الاحتياطي شبكة محلية تلقائيًا حتى تبقى بيانات 4G/5G شغّالة على هاتفك الرئيسي.</string>
 </resources>

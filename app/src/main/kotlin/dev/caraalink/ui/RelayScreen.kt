@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +71,9 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
     var pin by remember { mutableStateOf(AppSettings.relayPin(context)) }
     var btEnabled by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
+    var autoPilot by remember { mutableStateOf(AppSettings.autoPilotEnabled(context)) }
+    var kioskDim by remember { mutableStateOf(AppSettings.dongleKioskDim(context)) }
+    var pairedMainName by remember { mutableStateOf(AppSettings.donglePairedMainName(context)) }
     var probing by remember { mutableStateOf(false) }
     var probeStatus by remember { mutableStateOf<String?>(null) }
 
@@ -80,7 +84,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
         onDispose { RelayStateHolder.removeListener(listener) }
     }
 
-    val pickBt = {
+    val pickCarBt = {
         pickBluetoothDevice(context) { name, addr ->
             AppSettings.setBtAutoConnectDevice(context, name, addr)
             AppSettings.setBtAutoConnectEnabled(context, true)
@@ -88,20 +92,29 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             btName = name
         }
     }
+    val pickMainBt = {
+        pickBluetoothDevice(context, titleRes = R.string.autopilot_pick_main_bt_title) { name, addr ->
+            AppSettings.setDonglePairedMainDevice(context, name, addr)
+            pairedMainName = name
+        }
+    }
+    var pendingBtAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val btPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            pickBt()
+            pendingBtAction?.invoke()
         } else {
             Toast.makeText(context, context.getString(R.string.settings_bt_need_perm), Toast.LENGTH_LONG).show()
         }
+        pendingBtAction = null
     }
-    val startBtPick = {
+    val runWithBtPerm: (() -> Unit) -> Unit = { action ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
+            pendingBtAction = action
             btPerm.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
-            pickBt()
+            action()
         }
     }
 
@@ -120,7 +133,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                 summary = stringResource(R.string.role_normal_summary),
                 selected = role == AppSettings.DeviceRole.NORMAL,
             ) {
-                if (relayState.hostRunning) stopPocketRelayService(context)
+                if (relayState.hostRunning || relayState.autoPilotActive) stopPocketRelayService(context)
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.NORMAL)
                 role = AppSettings.DeviceRole.NORMAL
             }
@@ -174,16 +187,17 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                         Spacer(Modifier.height(10.dp))
                         val statusText = when {
                             relayState.clientConnected -> stringResource(R.string.relay_status_connected, relayState.connectedPeer ?: "")
+                            relayState.autoPilotActive -> relayState.autoPilotStatus ?: stringResource(R.string.relay_status_waiting)
                             relayState.hostRunning -> stringResource(R.string.relay_status_waiting)
                             else -> stringResource(R.string.relay_status_idle)
                         }
-                        Text(statusText, color = if (relayState.clientConnected) Dash.Teal else Dash.Muted, style = MaterialTheme.typography.bodyMedium)
+                        Text(statusText, color = if (relayState.clientConnected) Dash.Emerald else Dash.Muted, style = MaterialTheme.typography.bodyMedium)
                         relayState.lastError?.let { err ->
                             Spacer(Modifier.height(4.dp))
                             Text(err, color = Dash.Amber, style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.height(14.dp))
-                        if (relayState.hostRunning) {
+                        if (relayState.hostRunning || relayState.autoPilotActive) {
                             AmberButton(stringResource(R.string.relay_stop_host), { stopPocketRelayService(context) })
                         } else {
                             GlowButton(stringResource(R.string.relay_start_host), { startPocketRelayService(context) })
@@ -197,7 +211,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 } else {
                                     stringResource(R.string.relay_bt_pick)
                                 },
-                            ) { startBtPick() }
+                            ) { runWithBtPerm(pickCarBt) }
                         }
                     }
 
@@ -205,12 +219,86 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                         Text(stringResource(R.string.relay_pocket_steps_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Spacer(Modifier.height(6.dp))
                         Text(stringResource(R.string.relay_pocket_steps_body), color = Dash.Muted, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(8.dp))
+                        DashLink(stringResource(R.string.autopilot_routines_btn)) {
+                            AlertDialog.Builder(context)
+                                .setTitle(R.string.autopilot_routines_title)
+                                .setMessage(R.string.autopilot_routines_body)
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show()
+                        }
                     }
                 }
             }
 
             AnimatedVisibility(visible = role == AppSettings.DeviceRole.CAR_DONGLE) {
                 Column(Modifier.padding(top = 8.dp)) {
+                    RelayTileCard {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_toggle_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(stringResource(R.string.autopilot_toggle_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = autoPilot,
+                                onCheckedChange = { on ->
+                                    AppSettings.setAutoPilotEnabled(context, on)
+                                    autoPilot = on
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Dash.Track)
+                                .clickable { runWithBtPerm(pickMainBt) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_main_bt_label), color = Dash.Muted, fontSize = 11.sp)
+                                Text(
+                                    pairedMainName ?: stringResource(R.string.autopilot_main_bt_none),
+                                    color = Dash.Text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                            Text(stringResource(R.string.relay_pin_edit), color = Dash.Teal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_kiosk_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(stringResource(R.string.autopilot_kiosk_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = kioskDim,
+                                onCheckedChange = { on ->
+                                    AppSettings.setDongleKioskDim(context, on)
+                                    kioskDim = on
+                                },
+                            )
+                        }
+                        relayState.autoPilotStatus?.let { st ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(st, color = if (relayState.clientConnected) Dash.Emerald else Dash.Teal, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
                     RelayTileCard {
                         Row(
                             Modifier.fillMaxWidth().clickable {

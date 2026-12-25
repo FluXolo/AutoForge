@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.AlertDialog
 import android.bluetooth.BluetoothManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
@@ -78,7 +78,7 @@ import dev.caraalink.ui.theme.Dash
 import dev.caraalink.update.UpdateChecker
 import rikka.shizuku.Shizuku
 
-/** Page with a back arrow and a title; Settings, Help and About share it. */
+/** Shared sub-page chrome with back arrow and forged-crimson header. */
 @Composable
 fun SubScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxSize().dashGlow(Dash.GlowIdle), color = Color.Transparent, contentColor = Dash.Text) {
@@ -86,7 +86,7 @@ fun SubScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScop
             Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Dash.Teal) }
                 Spacer(Modifier.width(2.dp))
-                Text(title.uppercase(), color = Dash.Teal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
+                Text(title.uppercase(), color = Dash.Teal, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.6.sp)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), content = content)
         }
@@ -102,13 +102,15 @@ fun SettingsScreen(
     onOpenAdvanced: () -> Unit,
 ) {
     val context = LocalContext.current
+    var autoSearchWireless by remember { mutableStateOf(AppSettings.autoSearchWireless(context)) }
+    var btAuto by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
+    var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
+    var btPrewarm by remember { mutableStateOf(AppSettings.btPrewarmAa(context)) }
     var shizukuEnabled by remember { mutableStateOf(AppSettings.shizukuAutoStart(context)) }
     var shizukuDelaySec by remember { mutableIntStateOf(AppSettings.shizukuStopDelaySec(context)) }
     var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
     var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
     var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
-    var btAuto by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
-    var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
     var liveStats by remember { mutableStateOf(AppSettings.showHomeLiveStats(context)) }
     var autoMinimize by remember { mutableStateOf(AppSettings.autoMinimizeOnStream(context)) }
     var startupMsg by remember { mutableStateOf(AppSettings.carStartupMessage(context)) }
@@ -148,6 +150,8 @@ fun SettingsScreen(
             if (ev == Lifecycle.Event.ON_RESUME) {
                 statusTick++
                 deviceRole = AppSettings.deviceRole(context)
+                autoSearchWireless = AppSettings.autoSearchWireless(context)
+                btPrewarm = AppSettings.btPrewarmAa(context)
                 shizukuDelaySec = AppSettings.shizukuStopDelaySec(context)
                 btAuto = AppSettings.btAutoConnectEnabled(context)
                 btName = AppSettings.btAutoConnectName(context)
@@ -193,6 +197,8 @@ fun SettingsScreen(
     }
 
     SubScreen(stringResource(R.string.settings), onBack) {
+        // 1. Connection & Wireless
+        SettingsSectionHeader(stringResource(R.string.settings_cat_connection))
         WirelessCarRow()
         DashGroup {
             SettingsRow(
@@ -201,6 +207,109 @@ fun SettingsScreen(
                 supporting = roleLabel,
                 onClick = onOpenRelay,
             )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_wifi),
+                label = stringResource(R.string.settings_auto_search_wireless_title),
+                supporting = stringResource(R.string.settings_auto_search_wireless_summary),
+                checked = autoSearchWireless,
+                onCheckedChange = { on ->
+                    AppSettings.setAutoSearchWireless(context, on)
+                    autoSearchWireless = on
+                },
+                onRowClick = {
+                    val next = !autoSearchWireless
+                    AppSettings.setAutoSearchWireless(context, next)
+                    autoSearchWireless = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_devices),
+                label = stringResource(R.string.settings_bt_auto_title),
+                supporting = if (btAuto && !btName.isNullOrBlank()) {
+                    stringResource(R.string.settings_bt_auto_device, btName!!)
+                } else {
+                    stringResource(R.string.settings_bt_auto_off)
+                },
+                checked = btAuto,
+                onCheckedChange = { on ->
+                    if (on) {
+                        startBtFlow()
+                    } else {
+                        AppSettings.setBtAutoConnectEnabled(context, false)
+                        btAuto = false
+                    }
+                },
+                onRowClick = { startBtFlow() },
+            )
+        }
+
+        // 2. Android Auto & Driving
+        SettingsSectionHeader(stringResource(R.string.settings_cat_aa))
+        DashGroup {
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_server),
+                label = stringResource(R.string.settings_shizuku_title),
+                supporting = shizukuSummary,
+                checked = shizukuEnabled,
+                onCheckedChange = { on ->
+                    AppSettings.setShizukuAutoStart(context, on)
+                    shizukuEnabled = on
+                    if (on) HeadUnitAutoStart.requestPermission()
+                    statusTick++
+                },
+                onRowClick = {
+                    if (shizukuStatus == HeadUnitAutoStart.Status.NEEDS_PERMISSION) {
+                        HeadUnitAutoStart.requestPermission()
+                        statusTick++
+                    } else {
+                        val next = !shizukuEnabled
+                        AppSettings.setShizukuAutoStart(context, next)
+                        shizukuEnabled = next
+                        if (next) HeadUnitAutoStart.requestPermission()
+                        statusTick++
+                    }
+                },
+            )
+            if (shizukuEnabled) {
+                SettingsSwitchRow(
+                    icon = painterResource(R.drawable.ic_server),
+                    label = stringResource(R.string.settings_bt_prewarm_title),
+                    supporting = stringResource(R.string.settings_bt_prewarm_summary),
+                    checked = btPrewarm,
+                    onCheckedChange = { on ->
+                        AppSettings.setBtPrewarmAa(context, on)
+                        btPrewarm = on
+                    },
+                    onRowClick = {
+                        val next = !btPrewarm
+                        AppSettings.setBtPrewarmAa(context, next)
+                        btPrewarm = next
+                    },
+                )
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_server),
+                    label = stringResource(R.string.settings_shizuku_delay_title),
+                    supporting = shizukuDelayLabel,
+                ) {
+                    val values = arrayOf(5, 60, 300, -1)
+                    val labels = arrayOf(
+                        context.getString(R.string.shizuku_delay_5s),
+                        context.getString(R.string.shizuku_delay_1m),
+                        context.getString(R.string.shizuku_delay_5m),
+                        context.getString(R.string.shizuku_delay_never),
+                    )
+                    AlertDialog.Builder(context)
+                        .setTitle(R.string.settings_shizuku_delay_title)
+                        .setSingleChoiceItems(labels, values.indexOf(shizukuDelaySec).coerceAtLeast(0)) { d, which ->
+                            val picked = values[which]
+                            AppSettings.setShizukuStopDelaySec(context, picked)
+                            shizukuDelaySec = picked
+                            d.dismiss()
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_car),
                 label = stringResource(R.string.settings_driving_lock_title),
@@ -241,87 +350,9 @@ fun SettingsScreen(
                     .show()
             }
         }
-        DashGroup {
-            SettingsSwitchRow(
-                icon = painterResource(R.drawable.ic_devices),
-                label = stringResource(R.string.settings_bt_auto_title),
-                supporting = if (btAuto && !btName.isNullOrBlank()) {
-                    stringResource(R.string.settings_bt_auto_device, btName!!)
-                } else {
-                    stringResource(R.string.settings_bt_auto_off)
-                },
-                checked = btAuto,
-                onCheckedChange = { on ->
-                    if (on) {
-                        startBtFlow()
-                    } else {
-                        AppSettings.setBtAutoConnectEnabled(context, false)
-                        btAuto = false
-                    }
-                },
-                onRowClick = { startBtFlow() },
-            )
-            SettingsSwitchRow(
-                icon = painterResource(R.drawable.ic_server),
-                label = stringResource(R.string.settings_shizuku_title),
-                supporting = shizukuSummary,
-                checked = shizukuEnabled,
-                onCheckedChange = { on ->
-                    AppSettings.setShizukuAutoStart(context, on)
-                    shizukuEnabled = on
-                    if (on) HeadUnitAutoStart.requestPermission()
-                    statusTick++
-                },
-                onRowClick = {
-                    if (shizukuStatus == HeadUnitAutoStart.Status.NEEDS_PERMISSION) {
-                        HeadUnitAutoStart.requestPermission()
-                        statusTick++
-                    } else {
-                        val next = !shizukuEnabled
-                        AppSettings.setShizukuAutoStart(context, next)
-                        shizukuEnabled = next
-                        if (next) HeadUnitAutoStart.requestPermission()
-                        statusTick++
-                    }
-                },
-            )
-            if (shizukuEnabled) {
-                SettingsRow(
-                    icon = painterResource(R.drawable.ic_server),
-                    label = stringResource(R.string.settings_shizuku_delay_title),
-                    supporting = shizukuDelayLabel,
-                ) {
-                    val values = arrayOf(5, 60, 300, -1)
-                    val labels = arrayOf(
-                        context.getString(R.string.shizuku_delay_5s),
-                        context.getString(R.string.shizuku_delay_1m),
-                        context.getString(R.string.shizuku_delay_5m),
-                        context.getString(R.string.shizuku_delay_never),
-                    )
-                    AlertDialog.Builder(context)
-                        .setTitle(R.string.settings_shizuku_delay_title)
-                        .setSingleChoiceItems(labels, values.indexOf(shizukuDelaySec).coerceAtLeast(0)) { d, which ->
-                            val picked = values[which]
-                            AppSettings.setShizukuStopDelaySec(context, picked)
-                            shizukuDelaySec = picked
-                            d.dismiss()
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                }
-            }
-            SettingsRow(
-                icon = painterResource(R.drawable.ic_server),
-                label = stringResource(R.string.settings_battery_title),
-                supporting = if (ignoringBattery) {
-                    stringResource(R.string.settings_battery_ok)
-                } else {
-                    stringResource(R.string.settings_battery_restricted)
-                },
-            ) {
-                openBatteryOptimizationSettings(context)
-            }
-        }
+
+        // 3. Display & Convenience
+        SettingsSectionHeader(stringResource(R.string.settings_cat_display))
         DashGroup {
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_devices),
@@ -377,13 +408,22 @@ fun SettingsScreen(
                     .setNegativeButton(R.string.cancel, null)
                     .show()
             }
-        }
-        DashGroup {
-            SettingsRow(rememberVectorPainter(Icons.Rounded.Refresh), stringResource(R.string.settings_updates)) {
-                UpdateChecker.checkNow(context, manual = true)
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_server),
+                label = stringResource(R.string.settings_battery_title),
+                supporting = if (ignoringBattery) {
+                    stringResource(R.string.settings_battery_ok)
+                } else {
+                    stringResource(R.string.settings_battery_restricted)
+                },
+            ) {
+                openBatteryOptimizationSettings(context)
             }
-            SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
-            SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
+        }
+
+        // 4. Advanced (Power Users)
+        SettingsSectionHeader(stringResource(R.string.settings_cat_advanced))
+        DashGroup {
             SettingsRow(
                 painterResource(R.drawable.ic_tune),
                 stringResource(R.string.settings_advanced),
@@ -397,11 +437,26 @@ fun SettingsScreen(
                     .show()
             }
         }
-        Byline(Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
+
+        // 5. App & Support
+        SettingsSectionHeader(stringResource(R.string.settings_cat_app))
+        DashGroup {
+            SettingsRow(rememberVectorPainter(Icons.Rounded.Refresh), stringResource(R.string.settings_updates)) {
+                UpdateChecker.checkNow(context, manual = true)
+            }
+            SettingsRow(painterResource(R.drawable.ic_help), stringResource(R.string.help), onClick = onHelp)
+            SettingsRow(rememberVectorPainter(Icons.Rounded.Info), stringResource(R.string.settings_about), onClick = onAbout)
+        }
+        Spacer(Modifier.height(6.dp))
+        Byline(Modifier.padding(horizontal = 24.dp, vertical = 14.dp))
     }
 }
 
-internal fun pickBluetoothDevice(context: Context, onPicked: (name: String, address: String) -> Unit) {
+internal fun pickBluetoothDevice(
+    context: Context,
+    titleRes: Int = R.string.settings_bt_auto_pick,
+    onPicked: (name: String, address: String) -> Unit,
+) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
     ) {
@@ -425,7 +480,7 @@ internal fun pickBluetoothDevice(context: Context, onPicked: (name: String, addr
     }
     val labels = paired.map { "${it.first} (${it.second})" }.toTypedArray()
     AlertDialog.Builder(context)
-        .setTitle(R.string.settings_bt_auto_pick)
+        .setTitle(titleRes)
         .setItems(labels) { _, idx ->
             val (name, addr) = paired[idx]
             onPicked(name, addr)
@@ -434,7 +489,6 @@ internal fun pickBluetoothDevice(context: Context, onPicked: (name: String, addr
         .show()
 }
 
-/** The remembered car, with Forget; hidden when there is none. */
 @Composable
 private fun WirelessCarRow() {
     val context = LocalContext.current
@@ -456,12 +510,16 @@ private fun WirelessCarRow() {
     }
 }
 
-/** A dashboard tile holding a few rows. */
 @Composable
 internal fun DashGroup(content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(18.dp)
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clip(shape).background(Dash.Tile).border(1.dp, Dash.TileBorder, shape),
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.TileBorder, shape),
         content = content,
     )
 }

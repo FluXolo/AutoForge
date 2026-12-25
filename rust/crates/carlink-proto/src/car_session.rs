@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -96,16 +96,24 @@ pub fn lost_server(connection_active: bool, inactive_for_ms: i64) -> bool {
     !connection_active && inactive_for_ms >= 30_000
 }
 
-/// Probes whether `127.0.0.1:port` is currently bound without connecting to it.
+/// Probes whether a local TCP server is listening on `port` (IPv4 or IPv6) without connecting to it.
 pub fn is_listening(port: u16) -> bool {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    match TcpListener::bind(addr) {
-        Ok(l) => {
-            drop(l);
-            false
+    let addrs = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ];
+    for addr in addrs {
+        match TcpListener::bind(addr) {
+            Ok(l) => {
+                drop(l);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => continue,
+            Err(_) => continue,
         }
-        Err(e) => e.kind() == std::io::ErrorKind::AddrInUse,
     }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -362,6 +370,16 @@ impl CarSession {
         reader: Box<dyn Read + Send>,
         writer: Box<dyn Write + Send>,
     ) {
+        self.start_cable_with_close_hook(is_qd, reader, writer, Box::new(|| {}));
+    }
+
+    pub fn start_cable_with_close_hook(
+        self: &Arc<Self>,
+        is_qd: bool,
+        reader: Box<dyn Read + Send>,
+        writer: Box<dyn Write + Send>,
+        close_io: Box<dyn FnOnce() + Send>,
+    ) {
         self.is_cable.store(true, Ordering::SeqCst);
         let me = Arc::clone(self);
         if is_qd {
@@ -383,6 +401,7 @@ impl CarSession {
                 Arc::new(move |dir, b| cb_bytes.log_bytes(dir, b)),
                 Box::new(move |reason| me.on_transport_closed(reason)),
             );
+            qd.set_close_io_hook(close_io);
             qd.start();
             *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(qd);
         } else {
@@ -396,6 +415,7 @@ impl CarSession {
                 self.build_channel_router(),
                 Box::new(move |reason| me.on_transport_closed(reason)),
             );
+            adb.set_close_io_hook(close_io);
             *self.adb_transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&adb));
             adb.start();
             *self.transport.lock().unwrap_or_else(|e| e.into_inner()) = Some(adb);
@@ -746,9 +766,11 @@ impl MirrorHost for CarSession {
         let bit_rate = if user_br > 0 {
             user_br
         } else if config.bit_rate > 0 {
-            config.bit_rate
+            // Car-matched auto bitrate: 115% of what the car requested, clamped to a safe range
+            // (e.g., Geely Emgrand 3_801_600 -> 4_371_840 bps) to avoid USB/decoder write stalls.
+            ((config.bit_rate as i64 * 115) / 100).clamp(3_500_000, 6_000_000) as i32
         } else {
-            8_000_000
+            6_000_000
         };
         let ew = config.encode_width();
         let eh = config.encode_height();
@@ -1202,5 +1224,88 @@ mod tests {
         });
         assert_eq!(vec![30], *cb.got_fps.lock().unwrap());
         assert_eq!(30, CarScreenInfo::fps());
+    }
+
+    #[test]
+    fn auto_bitrate_matches_car_request_with_safe_headroom() {
+        struct AutoBrCb {
+            got_br: Mutex<Vec<i32>>,
+        }
+        impl CarSessionCallbacks for AutoBrCb {
+            fn log(&self, _line: &str) {}
+            fn log_bytes(&self, _dir: &str, _bytes: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _data: &[u8]) -> String {
+                String::new()
+            }
+            fn video_bitrate_kbps(&self) -> i32 {
+                0
+            }
+            fn query_gps_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn check_network_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn on_client_info(&self, _: Option<String>, _: Option<String>, _: Option<String>) {}
+            fn on_configure_encoder(&self, _: i32, _: i32, _: i32, br: i32) {
+                self.got_br.lock().unwrap().push(br);
+            }
+            fn on_request_key_frame(&self) {}
+            fn on_display_touch(&self, _: i32, _: f32, _: f32) {}
+            fn on_display_redraw(&self) {}
+            fn on_close_aa(&self) {}
+            fn on_streaming(&self) {}
+            fn on_transport_closed(&self, _reason: &str) {}
+            fn on_mirror_frame_stats(&self, _size: usize) {}
+            fn on_mirror_frame_dropped(&self, _count: u64) {}
+        }
+
+        let cb = Arc::new(AutoBrCb {
+            got_br: Mutex::new(Vec::new()),
+        });
+        let session = CarSession::new(DeviceInfo::default(), cb.clone());
+        // Geely Emgrand requests 3_801_600 bps -> 115% = 4_371_840 bps
+        session.on_capture_config(CaptureConfig {
+            width: 1760,
+            height: 720,
+            want_fps: 60,
+            want_encoder: 3,
+            bit_rate: 3_801_600,
+            orientation: 0,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 2,
+        });
+        // Car requests 10 Mbps -> clamped to 6 Mbps
+        session.on_capture_config(CaptureConfig {
+            width: 1920,
+            height: 720,
+            want_fps: 60,
+            want_encoder: 3,
+            bit_rate: 10_000_000,
+            orientation: 0,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 2,
+        });
+        // Car requests 0 -> default 6 Mbps
+        session.on_capture_config(CaptureConfig {
+            width: 1280,
+            height: 720,
+            want_fps: 30,
+            want_encoder: 3,
+            bit_rate: 0,
+            orientation: 0,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 2,
+        });
+        assert_eq!(
+            vec![4_371_840, 6_000_000, 6_000_000],
+            *cb.got_br.lock().unwrap()
+        );
     }
 }

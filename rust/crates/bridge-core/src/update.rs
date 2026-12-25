@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DEFAULT_REPO: &str = "FluXolo/AA-Bridge-Rust";
+pub const DEFAULT_REPO: &str = "FluXolo/AutoForge";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseInfo {
@@ -15,11 +15,13 @@ pub struct ReleaseInfo {
 }
 
 pub fn is_allowed_release_page_url(url: &str) -> bool {
-    url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/")
+    url.starts_with("https://github.com/FluXolo/AutoForge/releases/")
+        || url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/")
 }
 
 pub fn is_allowed_apk_url(url: &str) -> bool {
-    url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/")
+    url.starts_with("https://github.com/FluXolo/AutoForge/releases/download/")
+        || url.starts_with("https://github.com/FluXolo/AA-Bridge-Rust/releases/download/")
 }
 
 pub fn parse_latest_release_json(
@@ -125,6 +127,26 @@ mod tests {
         assert_eq!(
             Some(
                 "https://github.com/FluXolo/AA-Bridge-Rust/releases/download/v2.0.0/AA-Bridge-Rust-v2.0.0-universal.apk"
+                    .to_string()
+            ),
+            info.apk_url
+        );
+    }
+
+    #[test]
+    fn allows_autoforge_and_transitional_urls() {
+        let body = r#"{
+            "tag_name": "v3.0.0",
+            "html_url": "https://github.com/FluXolo/AutoForge/releases/tag/v3.0.0",
+            "assets": [
+                {"name": "AutoForge-v3.0.0-arm64-v8a.apk", "browser_download_url": "https://github.com/FluXolo/AutoForge/releases/download/v3.0.0/AutoForge-v3.0.0-arm64-v8a.apk"},
+                {"name": "AutoForge-v3.0.0-universal.apk", "browser_download_url": "https://github.com/FluXolo/AutoForge/releases/download/v3.0.0/AutoForge-v3.0.0-universal.apk"}
+            ]
+        }"#;
+        let info = parse_latest_release_json(body, "2.3.0").unwrap().unwrap();
+        assert_eq!(
+            Some(
+                "https://github.com/FluXolo/AutoForge/releases/download/v3.0.0/AutoForge-v3.0.0-universal.apk"
                     .to_string()
             ),
             info.apk_url

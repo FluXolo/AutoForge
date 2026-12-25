@@ -492,6 +492,7 @@ pub struct QdTransport {
     log: Arc<dyn Fn(&str) + Send + Sync>,
     log_bytes: BytesLogger,
     on_closed: Box<dyn Fn(&str) + Send + Sync>,
+    on_close_io: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     reader: Mutex<Option<Box<dyn Read + Send>>>,
 }
@@ -597,9 +598,14 @@ impl QdTransport {
             log,
             log_bytes,
             on_closed,
+            on_close_io: Mutex::new(None),
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
         })
+    }
+
+    pub fn set_close_io_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self.on_close_io.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -626,14 +632,38 @@ impl QdTransport {
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        q.backlog_bytes += frame.len();
-        q.items.push_back(QdQueued {
-            bytes: frame,
-            video,
-            at: Instant::now(),
-        });
-        self.queue_cv.notify_one();
+        let mut dropped_video = false;
+        {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if video {
+                const MAX_QUEUED_VIDEO_FRAMES: usize = 4;
+                let mut video_count = q.items.iter().filter(|i| i.video).count();
+                while video_count >= MAX_QUEUED_VIDEO_FRAMES {
+                    if let Some(pos) = q.items.iter().position(|i| i.video) {
+                        if let Some(old) = q.items.remove(pos) {
+                            q.backlog_bytes = q.backlog_bytes.saturating_sub(old.bytes.len());
+                            video_count -= 1;
+                            dropped_video = true;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            q.backlog_bytes += frame.len();
+            q.items.push_back(QdQueued {
+                bytes: frame,
+                video,
+                at: Instant::now(),
+            });
+            self.queue_cv.notify_one();
+        }
+        if dropped_video {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .sps_needed = true;
+        }
     }
 
     fn send_json(&self, msg_type: u8, text: &str, log_line: bool) {
@@ -1629,16 +1659,40 @@ impl CarTransport for QdTransport {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let reads = self.reads.load(Ordering::SeqCst);
-        let frames = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frames_sent;
+        let (reads, frames, is_bin) = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (self.reads.load(Ordering::SeqCst), s.frames_sent, s.bin)
+        };
         (self.log)(&format!(
             "QD session closed: {reason} (reads={reads} videoFrames={frames})"
         ));
+        if !is_bin && reason == "stopped by user" && self.write_since_ms.load(Ordering::SeqCst) == 0
+        {
+            let soft_close = QdFrames::json_with_padding(
+                QdFrames::TYPE_CMD,
+                r#"{"CMD":"VIDEO_CTRL","PARA":{"PlayStatus":0}}"#,
+                self.pad_512,
+            );
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.backlog_bytes += soft_close.len();
+            q.items.push_back(QdQueued {
+                bytes: soft_close,
+                video: false,
+                at: Instant::now(),
+            });
+            self.queue_cv.notify_all();
+            drop(q);
+            std::thread::sleep(Duration::from_millis(20));
+        }
         self.queue_cv.notify_all();
+        if let Some(close_io) = self
+            .on_close_io
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            close_io();
+        }
         *self.writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = None;
         (self.on_closed)(reason);
@@ -2006,5 +2060,60 @@ mod tests {
         assert!((captured[0][0].x - 120.5).abs() < 0.01);
         assert_eq!(captured[0][1].id, 1);
         assert!((captured[0][1].y - 500.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn video_backpressure_caps_queue_and_preserves_control_frames() {
+        let host = Arc::new(FakeMirrorHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            None,
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(|_| {}),
+        );
+
+        qd.enqueue(vec![1; 10], false); // control frame
+        for i in 0..7u8 {
+            qd.enqueue(vec![i; 20], true); // video frames
+        }
+
+        let q = qd.queue.lock().unwrap();
+        let ctrl_count = q.items.iter().filter(|i| !i.video).count();
+        let video_items: Vec<u8> = q
+            .items
+            .iter()
+            .filter(|i| i.video)
+            .map(|i| i.bytes[0])
+            .collect();
+        assert_eq!(1, ctrl_count);
+        assert_eq!(vec![3, 4, 5, 6], video_items);
+        assert_eq!(10 + 4 * 20, q.backlog_bytes);
+        drop(q);
+        assert!(qd.state.lock().unwrap().sps_needed);
+    }
+
+    #[test]
+    fn stop_invokes_close_io_hook_before_on_closed() {
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let ev_closed = Arc::clone(&events);
+        let host = Arc::new(FakeMirrorHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            None,
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(move |_| ev_closed.lock().unwrap().push("on_closed")),
+        );
+        let ev_io = Arc::clone(&events);
+        qd.set_close_io_hook(Box::new(move || ev_io.lock().unwrap().push("close_io")));
+
+        qd.stop("test close");
+        qd.stop("duplicate");
+        assert_eq!(vec!["close_io", "on_closed"], *events.lock().unwrap());
     }
 }

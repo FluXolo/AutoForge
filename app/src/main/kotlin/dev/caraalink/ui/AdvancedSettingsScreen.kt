@@ -32,12 +32,17 @@ import dev.caraalink.ui.theme.Dash
 fun AdvancedSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var passthrough by remember { mutableStateOf(AppSettings.videoPassthrough(context)) }
+    var bitrateKbps by remember { mutableIntStateOf(AppSettings.videoBitrateKbps(context)) }
     var targetFps by remember { mutableIntStateOf(AppSettings.frameRate(context)) }
     var adaptiveBitrate by remember { mutableStateOf(AppSettings.adaptiveBitrate(context)) }
     var h264High by remember { mutableStateOf(AppSettings.h264HighProfile(context)) }
     var autoProfile by remember { mutableStateOf(AppSettings.autoApplyCarProfile(context)) }
     var wirelessMode by remember { mutableStateOf(AppSettings.wirelessMode(context)) }
 
+    val bitrateLabel = when (bitrateKbps) {
+        0 -> stringResource(R.string.adv_bitrate_auto)
+        else -> "${bitrateKbps / 1000} Mbps ($bitrateKbps kbps)"
+    }
     val fpsLabel = when (targetFps) {
         24 -> "24 fps"
         30 -> "30 fps"
@@ -57,6 +62,8 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
             fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
         )
+
+        SettingsSectionHeader(stringResource(R.string.adv_cat_video))
         DashGroup {
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_devices),
@@ -75,6 +82,30 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
                     AaReconnectBus.onVideoSettingsChanged?.invoke()
                 },
             )
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.adv_bitrate_title),
+                supporting = bitrateLabel,
+            ) {
+                val values = arrayOf(0, 4000, 6000, 8000, 10000)
+                val labels = arrayOf(
+                    context.getString(R.string.adv_bitrate_auto),
+                    "4 Mbps (4000 kbps)",
+                    "6 Mbps (6000 kbps)",
+                    "8 Mbps (8000 kbps)",
+                    "10 Mbps (10000 kbps)",
+                )
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.adv_bitrate_title)
+                    .setSingleChoiceItems(labels, values.indexOf(bitrateKbps).coerceAtLeast(0)) { d, which ->
+                        val picked = values[which]
+                        AppSettings.setVideoBitrateKbps(context, picked)
+                        bitrateKbps = picked
+                        d.dismiss()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
             SettingsRow(
                 icon = painterResource(R.drawable.ic_tune),
                 label = stringResource(R.string.adv_fps_title),
@@ -128,6 +159,10 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
                     h264High = next
                 },
             )
+        }
+
+        SettingsSectionHeader(stringResource(R.string.adv_cat_compat))
+        DashGroup {
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_car),
                 label = stringResource(R.string.settings_auto_profile_title),
@@ -143,14 +178,11 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
                     autoProfile = next
                 },
             )
-        }
-        DashGroup {
             SettingsRow(
                 icon = painterResource(R.drawable.ic_wifi),
                 label = stringResource(R.string.settings_wireless_mode_title),
                 supporting = wirelessLabel,
             ) {
-                val modes = AppSettings.WirelessMode.entries
                 val labels = arrayOf(
                     context.getString(R.string.wireless_mode_carbitlink),
                     context.getString(R.string.wireless_mode_qdlink),
@@ -174,6 +206,10 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
             ) {
                 context.startActivity(Intent(context, SettingsActivity::class.java))
             }
+        }
+
+        SettingsSectionHeader(stringResource(R.string.adv_cat_recovery))
+        DashGroup {
             SettingsRow(
                 icon = rememberVectorPainter(Icons.Rounded.Refresh),
                 label = stringResource(R.string.adv_reset_title),
@@ -185,6 +221,7 @@ fun AdvancedSettingsScreen(onBack: () -> Unit) {
                     .setPositiveButton(R.string.adv_reset_action) { _, _ ->
                         AppSettings.resetAdvancedToDefaults(context)
                         passthrough = AppSettings.videoPassthrough(context)
+                        bitrateKbps = AppSettings.videoBitrateKbps(context)
                         targetFps = AppSettings.frameRate(context)
                         adaptiveBitrate = AppSettings.adaptiveBitrate(context)
                         h264High = AppSettings.h264HighProfile(context)

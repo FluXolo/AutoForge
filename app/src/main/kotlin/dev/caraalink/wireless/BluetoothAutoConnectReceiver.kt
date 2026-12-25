@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import dev.caraalink.aa.AndroidAutoServer
+import dev.caraalink.aa.HeadUnitAutoStart
 import dev.caraalink.connection.CarLink
 import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.diagnostics.DiagnosticLogger
@@ -16,9 +18,13 @@ import dev.caraalink.settings.AppSettings
 
 /**
  * Opt-in receiver for [BluetoothDevice.ACTION_ACL_CONNECTED].
- * When enabled in Settings and matched against the driver's paired car Bluetooth MAC address,
- * automatically starts the configured wireless bridge (QDLink 2.4 GHz Wi-Fi or CarbitLink P2P)
- * and prepares Android Auto via Shizuku if enabled.
+ *
+ * - In **Pocket Phone** role: starts Pocket Relay (Classic + Auto-Pilot BT listener).
+ * - In **Normal** role:
+ *   - If *Pre-warm AA on Car Bluetooth* is enabled, silently starts Android Auto's
+ *     Head Unit Server via Shizuku before the cable is plugged in (no Wi-Fi scan).
+ *   - ONLY starts wireless car scanning when *Auto-search for wireless car* is
+ *     explicitly toggled ON (default OFF so USB-only cars never spin searching).
  */
 class BluetoothAutoConnectReceiver : BroadcastReceiver() {
 
@@ -48,16 +54,41 @@ class BluetoothAutoConnectReceiver : BroadcastReceiver() {
         val logger = DiagnosticLogger(context, "bt-auto")
         logger.log("BT ACL_CONNECTED matched car $addr -> role=$role")
 
-        val action = when {
-            role == AppSettings.DeviceRole.POCKET_PHONE ->
-                UsbLinkForegroundService.ACTION_START_POCKET_RELAY
-            AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI ->
-                UsbLinkForegroundService.ACTION_START_WIRELESS_QD
-            else -> UsbLinkForegroundService.ACTION_START_WIRELESS
+        when (role) {
+            AppSettings.DeviceRole.POCKET_PHONE -> {
+                val svc = Intent(context, UsbLinkForegroundService::class.java)
+                    .setAction(UsbLinkForegroundService.ACTION_START_POCKET_RELAY)
+                runCatching { context.startForegroundService(svc) }
+                    .onFailure { logger.log("startForegroundService(pocket) failed: $it") }
+            }
+            AppSettings.DeviceRole.CAR_DONGLE -> {
+                logger.log("BT ACL_CONNECTED ignored in CAR_DONGLE role (USB attach starts Auto-Pilot)")
+            }
+            AppSettings.DeviceRole.NORMAL -> {
+                val prewarm = AppSettings.btPrewarmAa(context) &&
+                    HeadUnitAutoStart.enabled(context) &&
+                    !AndroidAutoServer.isRunning()
+                val autoWireless = AppSettings.autoSearchWireless(context)
+                if (autoWireless) {
+                    val action = if (AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI) {
+                        UsbLinkForegroundService.ACTION_START_WIRELESS_QD
+                    } else {
+                        UsbLinkForegroundService.ACTION_START_WIRELESS
+                    }
+                    val svc = Intent(context, UsbLinkForegroundService::class.java).setAction(action)
+                    runCatching { context.startForegroundService(svc) }
+                        .onFailure { logger.log("startForegroundService(wireless) failed: $it") }
+                } else if (prewarm) {
+                    logger.log("BT ACL_CONNECTED pre-warming Android Auto Head Unit Server (no Wi-Fi search)")
+                    val svc = Intent(context, UsbLinkForegroundService::class.java)
+                        .setAction(UsbLinkForegroundService.ACTION_PREWARM_AA)
+                    runCatching { context.startForegroundService(svc) }
+                        .onFailure { logger.log("startForegroundService(prewarm) failed: $it") }
+                } else {
+                    logger.log("BT ACL_CONNECTED: auto-search wireless is OFF and pre-warm not needed")
+                }
+            }
         }
-        val svc = Intent(context, UsbLinkForegroundService::class.java).setAction(action)
-        runCatching { context.startForegroundService(svc) }
-            .onFailure { logger.log("startForegroundService failed: $it") }
     }
 
     companion object {

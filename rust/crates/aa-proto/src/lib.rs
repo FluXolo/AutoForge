@@ -17,8 +17,9 @@ pub use night_mode::is_night;
 pub use protobuf::{ProtoError, ProtobufField, ProtobufWriter};
 pub use relay::{
     client_handshake, discover_relay_host, format_host_reply, parse_host_reply, pin_digest,
-    RelayError, RelayHost, RelayHostCallbacks, RelayHostInfo, DISCOVER_REQ, HOST_PREFIX,
-    RELAY_MAGIC, RELAY_TCP_PORT, RELAY_UDP_PORT,
+    pin_digest_hex, run_reverse_client, RelayError, RelayHost, RelayHostCallbacks, RelayHostInfo,
+    ReverseBridgeCallbacks, ReverseRelayBridge, DISCOVER_REQ, HOST_PREFIX, RELAY_MAGIC,
+    RELAY_TCP_PORT, RELAY_UDP_PORT, REVERSE_MAGIC, REVERSE_RELAY_PORT,
 };
 pub use service_discovery::{
     AaResolution, AaServiceDiscovery, ResolveConfigInput, ServiceDiscoveryConfig,

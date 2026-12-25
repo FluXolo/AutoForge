@@ -25,26 +25,30 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Starts Android Auto's developer head unit server when a car connects and stops
- * it after the phone disconnects, and installs verified GitHub updates via Shizuku.
+ * it after the phone disconnects, provides one-tap manual Start/Stop for Home &
+ * Quick Settings Tile, and installs verified GitHub updates via Shizuku.
  *
- * Opt-in (Settings, off by default). Every command uses fixed allowlisted system
- * binaries executed directly via Shizuku without a shell, and UI dumps are parsed
- * and validated in Rust (`bridge_core::head_unit_ui`).
+ * Every command uses fixed allowlisted system binaries executed directly via
+ * Shizuku without a shell. UI dumps (used only as a fallback when `am` is
+ * refused) are parsed and validated in Rust (`bridge_core::head_unit_ui`).
  */
 object HeadUnitAutoStart {
     private const val AA_PACKAGE = "com.google.android.projection.gearhead"
     private const val SERVICE_SIMPLE_NAME = "DeveloperHeadUnitNetworkService"
+    const val DEFAULT_SERVICE_CLASS =
+        "com.google.android.projection.gearhead.companion.DeveloperHeadUnitNetworkService"
     private val CLASS_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_$]*)+$")
     const val PERMISSION_REQUEST_CODE = 6767
     private const val COMMAND_TIMEOUT_MS = 10_000L
     private const val LISTEN_WAIT_MS = 6_000L
-    private const val STOP_DELAY_MS = 5_000L
     private const val MAX_OUTPUT = 1_000_000
-    private const val SHIZUKU_WAIT_MS = 10_000L
+    private const val SHIZUKU_WAIT_MS = 8_000L
     private const val INSTALL_TIMEOUT_MS = 180_000L
     private const val MAX_REOPENS = 2
 
     enum class Status { OFF, NO_ANDROID_AUTO, SHIZUKU_NOT_RUNNING, SHIZUKU_TOO_OLD, NEEDS_PERMISSION, READY }
+
+    data class ToggleResult(val running: Boolean, val ok: Boolean, val detail: String)
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val sessions = Collections.synchronizedSet(HashSet<Any>())
@@ -53,6 +57,8 @@ object HeadUnitAutoStart {
     private val running = Any()
 
     fun enabled(context: Context): Boolean = AppSettings.shizukuAutoStart(context)
+
+    fun isShizukuReady(): Boolean = shizukuReady()
 
     fun status(context: Context): Status = when {
         !enabled(context) -> Status.OFF
@@ -74,12 +80,7 @@ object HeadUnitAutoStart {
         if (AndroidAutoServer.isRunning()) return true
         val app = context.applicationContext
         val log = DiagnosticLogger(app, "hu-autostart")
-        if (!shizukuAlive()) {
-            log.log("waiting for Shizuku's binder")
-            val until = System.currentTimeMillis() + SHIZUKU_WAIT_MS
-            while (!shizukuAlive() && System.currentTimeMillis() < until) Thread.sleep(200)
-        }
-        if (!shizukuReady()) {
+        if (!waitForShizuku()) {
             log.log("Shizuku not ready (${status(app)}) -- leaving server to driver")
             return false
         }
@@ -93,17 +94,104 @@ object HeadUnitAutoStart {
         return startByTapping(app, log)
     }
 
+    /** One-tap manual start from Home or Quick Settings Tile (works even if auto-start is off). */
+    fun startManual(context: Context): ToggleResult {
+        cancelStop()
+        if (AndroidAutoServer.isRunning()) {
+            return ToggleResult(running = true, ok = true, detail = "Already running")
+        }
+        val app = context.applicationContext
+        if (!aaInstalled(app)) {
+            return ToggleResult(running = false, ok = false, detail = "Android Auto not installed")
+        }
+        if (!shizukuReady()) {
+            return ToggleResult(running = false, ok = false, detail = "Shizuku not ready")
+        }
+        val log = DiagnosticLogger(app, "hu-autostart")
+        log.log("manual start requested (uid=${runCatching { Shizuku.getUid() }.getOrNull()})")
+        val ok = startService(app, log) || (!locked(app) && startByTapping(app, log))
+        val up = AndroidAutoServer.isRunning()
+        return ToggleResult(
+            running = up,
+            ok = ok || up,
+            detail = if (up) "Head unit server started" else "Could not start server automatically",
+        )
+    }
+
+    /** One-tap manual stop from Home or Quick Settings Tile (works even if auto-start is off). */
+    fun stopManual(context: Context): ToggleResult {
+        cancelStop()
+        val app = context.applicationContext
+        if (!AndroidAutoServer.isRunning()) {
+            return ToggleResult(running = false, ok = true, detail = "Already stopped")
+        }
+        if (!shizukuReady()) {
+            return ToggleResult(running = true, ok = false, detail = "Shizuku not ready")
+        }
+        val log = DiagnosticLogger(app, "hu-autostart")
+        val stopped = stopServiceOrForceStop(app, log)
+        return ToggleResult(
+            running = !stopped,
+            ok = stopped,
+            detail = if (stopped) "Head unit server stopped" else "Server still listening",
+        )
+    }
+
+    private fun waitForShizuku(): Boolean {
+        if (shizukuReady()) return true
+        val until = System.currentTimeMillis() + SHIZUKU_WAIT_MS
+        while (!shizukuAlive() && System.currentTimeMillis() < until) Thread.sleep(200)
+        return shizukuReady()
+    }
+
+    /**
+     * Attempts to start `DeveloperHeadUnitNetworkService` directly via Shizuku
+     * on BOTH non-rooted shell (`uid=2000`) and root (`uid=0`), trying
+     * `am start-foreground-service -W` first, then without `-W`, then `am startservice`.
+     */
     private fun startService(context: Context, log: DiagnosticLogger): Boolean {
-        if (runCatching { Shizuku.getUid() }.getOrNull() != 0) return false
         val service = component(context) ?: return false
-        for (verb in listOf(Cmd.Verb.STARTSERVICE, Cmd.Verb.START_FOREGROUND_SERVICE)) {
-            log.log("am $verb -> ${run(Cmd.serviceCommand(verb, service))}")
-            if (waitForServer()) {
-                log.log("server listening (root service start)")
+        val attempts = listOf(
+            "start-foreground-service -W" to Cmd.startForegroundServiceWait(service),
+            "start-foreground-service" to Cmd.startForegroundService(service),
+            "startservice" to Cmd.startService(service),
+        )
+        for ((label, cmd) in attempts) {
+            val out = run(cmd).trim()
+            log.log("am $label -> $out")
+            val waitMs = if (label.endsWith("-W")) 2_500L else 2_000L
+            if (waitForServer(waitMs)) {
+                log.log("server listening ($label)")
                 return true
+            }
+            if (out.contains("Permission Denial", ignoreCase = true) ||
+                out.contains("not exported", ignoreCase = true) ||
+                out.contains("does not exist", ignoreCase = true)
+            ) {
+                // Skip redundant am calls if Android outright rejects external start.
+                break
             }
         }
         return false
+    }
+
+    private fun stopServiceOrForceStop(context: Context, log: DiagnosticLogger): Boolean {
+        val service = component(context) ?: ComponentName(AA_PACKAGE, DEFAULT_SERVICE_CLASS)
+        val stopOut = run(Cmd.stopService(service)).trim()
+        log.log("am stop-service -> $stopOut")
+        val waitUntil = System.currentTimeMillis() + 1_200L
+        while (System.currentTimeMillis() < waitUntil) {
+            if (!AndroidAutoServer.isRunning()) {
+                log.log("head unit server stopped cleanly via stop-service")
+                return true
+            }
+            Thread.sleep(200)
+        }
+        log.log("fallback am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa()).trim()}")
+        Thread.sleep(1_000)
+        val stopped = !AndroidAutoServer.isRunning()
+        log.log("head unit server stopped after force-stop: $stopped")
+        return stopped
     }
 
     private fun startByTapping(context: Context, log: DiagnosticLogger): Boolean = synchronized(running) {
@@ -121,7 +209,12 @@ object HeadUnitAutoStart {
         var aaShowing = false
         try {
             for (attempt in 1..10) {
+                if (AndroidAutoServer.isRunning()) {
+                    log.log("server became active during tap-start attempt $attempt")
+                    return true
+                }
                 Thread.sleep(if (attempt == 1) 700 else 400)
+                if (AndroidAutoServer.isRunning()) return true
                 val dump = dumpScreen()
                 val decisionJson = NativeBridge.inspectHeadUnitUiJson(dump, !menuOpened)
                 val dec = JSONObject(decisionJson)
@@ -172,7 +265,7 @@ object HeadUnitAutoStart {
                     }
                 }
             }
-            val up = tapped && waitForServer()
+            val up = tapped && waitForServer(LISTEN_WAIT_MS)
             log.log("tap start ${if (up) "worked" else "did not start the server"} (tapped=$tapped)")
             return up || AndroidAutoServer.isRunning()
         } finally {
@@ -192,7 +285,8 @@ object HeadUnitAutoStart {
                 clearUnlockWait(app)
                 Thread({
                     if (enabled(app) && !AndroidAutoServer.isRunning() && shizukuReady()) {
-                        startByTapping(app, DiagnosticLogger(app, "hu-autostart"))
+                        val log = DiagnosticLogger(app, "hu-autostart")
+                        if (!startService(app, log)) startByTapping(app, log)
                     }
                 }, "hu-autostart-unlock").start()
             }
@@ -227,7 +321,7 @@ object HeadUnitAutoStart {
         val delayMs = delaySec * 1_000L
         runCatching {
             app.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustaabridge:hu-autostop")
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoforge:hu-autostop")
                 .acquire(minOf(delayMs + 10_000L, 70_000L))
         }
         val stop = Runnable {
@@ -251,18 +345,16 @@ object HeadUnitAutoStart {
             !AndroidAutoServer.isRunning() -> log.log("head unit server already off")
             !shizukuReady() -> log.log("Shizuku gone -- can't stop head unit server")
             else -> {
-                log.log("am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa())}")
-                Thread.sleep(1_500)
-                log.log("head unit server stopped: ${!AndroidAutoServer.isRunning()}")
+                stopServiceOrForceStop(context, log)
             }
         }
     }
 
-    private fun waitForServer(): Boolean {
-        val until = System.currentTimeMillis() + LISTEN_WAIT_MS
+    private fun waitForServer(timeoutMs: Long = LISTEN_WAIT_MS): Boolean {
+        val until = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < until) {
             if (AndroidAutoServer.isRunning()) return true
-            Thread.sleep(300)
+            Thread.sleep(250)
         }
         return AndroidAutoServer.isRunning()
     }
@@ -271,13 +363,14 @@ object HeadUnitAutoStart {
         context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
 
     private fun component(context: Context): ComponentName? {
+        if (!aaInstalled(context)) return null
         val services = runCatching {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(AA_PACKAGE, PackageManager.GET_SERVICES).services
         }.getOrNull().orEmpty()
         val match = services.firstOrNull { it.name.substringAfterLast('.') == SERVICE_SIMPLE_NAME }
-            ?: return null
-        return if (isSafeServiceName(match.name)) ComponentName(AA_PACKAGE, match.name) else null
+        val className = match?.name?.takeIf { isSafeServiceName(it) } ?: DEFAULT_SERVICE_CLASS
+        return ComponentName(AA_PACKAGE, className)
     }
 
     fun isSafeServiceName(name: String): Boolean = CLASS_NAME.matches(name)
@@ -301,6 +394,32 @@ object HeadUnitAutoStart {
         return run(Cmd.installFromStdin(apk.length()), apk)
     }
 
+    /** Optional helper for Spare Phone Kiosk mode: dims or restores screen brightness via Shizuku. */
+    fun setSpareBrightness(context: Context, level: Int): Boolean {
+        if (!shizukuReady()) return false
+        val clamped = level.coerceIn(1, 255)
+        val out = run(Cmd.setScreenBrightness(clamped))
+        return !out.startsWith("failed") && !out.startsWith("timed out")
+    }
+
+    /** Optional helper for Spare Phone Auto-Pilot: enables Wi-Fi/BT if turned off. */
+    fun ensureRadiosViaShizuku(context: Context) {
+        if (!shizukuReady()) return
+        run(Cmd.svcWifiEnable())
+        run(Cmd.svcBluetoothEnable())
+    }
+
+    /** Optional helper for Main Phone Auto-Pilot fallback: tries `cmd wifi connect-network`. */
+    fun tryShizukuWifiConnect(context: Context, ssid: String, pass: String): Boolean {
+        if (!shizukuReady()) return false
+        val cmd = Cmd.wifiConnectWpa2(ssid, pass) ?: return false
+        val out = run(cmd)
+        DiagnosticLogger(context, "hu-autostart").log("cmd wifi connect-network -> ${out.take(180)}")
+        return !out.contains("error", ignoreCase = true) &&
+            !out.contains("denied", ignoreCase = true) &&
+            !out.contains("Exception", ignoreCase = true)
+    }
+
     private fun dumpScreen(): String = try {
         run(Cmd.dumpUi())
         run(Cmd.readDump())
@@ -309,11 +428,6 @@ object HeadUnitAutoStart {
     }
 
     class Cmd private constructor(val argv: List<String>) {
-        enum class Verb(val arg: String) {
-            STARTSERVICE("startservice"),
-            START_FOREGROUND_SERVICE("start-foreground-service"),
-        }
-
         enum class Key(val code: String) {
             BACK("4"),
             MENU("82"),
@@ -322,6 +436,9 @@ object HeadUnitAutoStart {
 
         companion object {
             private const val AM = "/system/bin/am"
+            private const val CMD = "/system/bin/cmd"
+            private const val SVC = "/system/bin/svc"
+            private const val SETTINGS = "/system/bin/settings"
             private const val INPUT = "/system/bin/input"
             private const val UIAUTOMATOR = "/system/bin/uiautomator"
             private const val PHONE_DISPLAY = "0"
@@ -329,11 +446,27 @@ object HeadUnitAutoStart {
             private const val PM = "/system/bin/pm"
             private const val WM = "/system/bin/wm"
             private const val RM = "/system/bin/rm"
-            private const val DUMP_FILE = "/data/local/tmp/rustaabridge-ui.xml"
+            private const val DUMP_FILE = "/data/local/tmp/autoforge-ui.xml"
+            private val SAFE_WIFI_TOKEN = Regex("^[\\x21-\\x7E]{1,64}$")
 
-            fun serviceCommand(verb: Verb, service: ComponentName): Cmd {
+            fun startForegroundServiceWait(service: ComponentName): Cmd {
                 require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
-                return Cmd(listOf(AM, verb.arg, "-n", service.flattenToString()))
+                return Cmd(listOf(AM, "start-foreground-service", "-W", service.flattenToString()))
+            }
+
+            fun startForegroundService(service: ComponentName): Cmd {
+                require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
+                return Cmd(listOf(AM, "start-foreground-service", "-n", service.flattenToString()))
+            }
+
+            fun startService(service: ComponentName): Cmd {
+                require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
+                return Cmd(listOf(AM, "startservice", "-n", service.flattenToString()))
+            }
+
+            fun stopService(service: ComponentName): Cmd {
+                require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
+                return Cmd(listOf(AM, "stop-service", "-n", service.flattenToString()))
             }
 
             fun openAaSettings() = Cmd(listOf(AM, "start", "-a", "$AA_PACKAGE.SETTINGS", "-p", AA_PACKAGE))
@@ -348,6 +481,19 @@ object HeadUnitAutoStart {
             fun installFromStdin(size: Long): Cmd {
                 require(size in 1..(200L * 1024 * 1024))
                 return Cmd(listOf(PM, "install", "-r", "-S", size.toString()))
+            }
+
+            fun svcWifiEnable() = Cmd(listOf(SVC, "wifi", "enable"))
+            fun svcBluetoothEnable() = Cmd(listOf(SVC, "bluetooth", "enable"))
+
+            fun setScreenBrightness(level: Int): Cmd {
+                val clamped = level.coerceIn(1, 255)
+                return Cmd(listOf(SETTINGS, "put", "system", "screen_brightness", clamped.toString()))
+            }
+
+            fun wifiConnectWpa2(ssid: String, password: String): Cmd? {
+                if (!SAFE_WIFI_TOKEN.matches(ssid) || !SAFE_WIFI_TOKEN.matches(password)) return null
+                return Cmd(listOf(CMD, "wifi", "connect-network", ssid, "wpa2", password))
             }
 
             fun dumpUi() = Cmd(listOf(UIAUTOMATOR, "dump", DUMP_FILE))

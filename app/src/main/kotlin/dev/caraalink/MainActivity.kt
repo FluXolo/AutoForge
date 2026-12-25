@@ -51,6 +51,8 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastObservedPhase: ConnectionPhase? = null
     private var minimizedForSession = false
+    private var lastAttachAccessoryKey: String? = null
+    private var lastAttachElapsedMs: Long = 0L
 
     private val minimizeListener: (ConnectionSnapshot) -> Unit = { snap ->
         mainHandler.post {
@@ -167,6 +169,14 @@ class MainActivity : ComponentActivity() {
         if (dev.caraalink.ui.isRepeatedAttach(recreated || fromRecents, ConnectionStateHolder.snapshot)) return
         @Suppress("DEPRECATION")
         val accessory = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY) ?: return
+        val key = "${accessory.manufacturer}:${accessory.model}:${accessory.version}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == lastAttachAccessoryKey && now - lastAttachElapsedMs < 2_000L) {
+            Log.i(TAG, "maybeAutoStartOnAttach: ignoring duplicate attach within 2s ($key)")
+            return
+        }
+        lastAttachAccessoryKey = key
+        lastAttachElapsedMs = now
         Log.i(TAG, "maybeAutoStartOnAttach: launched via attach intent, starting car session")
         val serviceIntent = Intent(this, UsbLinkForegroundService::class.java)
             .setAction(UsbLinkForegroundService.ACTION_START_SESSION)
@@ -178,7 +188,8 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         lastObservedPhase = ConnectionStateHolder.snapshot.phase
         ConnectionStateHolder.addListener(minimizeListener)
-        if (AppSettings.deviceRole(this) == AppSettings.DeviceRole.NORMAL &&
+        if (AppSettings.autoSearchWireless(this) &&
+            AppSettings.deviceRole(this) == AppSettings.DeviceRole.NORMAL &&
             AppSettings.wirelessMode(this) == AppSettings.WirelessMode.CARBITLINK_P2P
         ) {
             val canScan = checkSelfPermission(dev.caraalink.ui.NEARBY_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED

@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,11 +32,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -67,6 +72,7 @@ import dev.caraalink.R
 import dev.caraalink.aa.AndroidAutoServer
 import dev.caraalink.aa.HeadUnitAutoStart
 import dev.caraalink.connection.CarLink
+import dev.caraalink.connection.ConnectionPhase
 import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.connection.WirelessPhase
@@ -119,9 +125,9 @@ fun BrandBar(modifier: Modifier = Modifier) {
         Text(
             stringResource(R.string.app_name).uppercase(),
             color = Dash.Teal,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.5.sp,
+            letterSpacing = 2.sp,
         )
         Byline()
     }
@@ -180,11 +186,20 @@ private fun stopLink(context: Context) {
     context.startService(Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_STOP))
 }
 
+private fun forceResetCarLink(context: Context) {
+    context.startService(Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_FORCE_RESET_CAR_LINK))
+}
+
 @Composable
 fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val serverRunning = rememberServerRunning()
+    var manualServerOverride by remember { mutableStateOf<Boolean?>(null) }
+    val polledServerRunning = rememberServerRunning()
+    val serverRunning = manualServerOverride ?: polledServerRunning
+    LaunchedEffect(polledServerRunning) {
+        if (manualServerOverride == polledServerRunning) manualServerOverride = null
+    }
     val connection = rememberConnection()
     val carConnected = connection.phase.isCarConnected()
     val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
@@ -196,6 +211,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
     var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
     var relayState by remember { mutableStateOf(dev.caraalink.relay.RelayStateHolder.state) }
     var shizukuTick by remember { mutableIntStateOf(0) }
+    var serverBusy by remember { mutableStateOf(false) }
     var ignoringBattery by remember { mutableStateOf(true) }
     var liveStats by remember { mutableStateOf("") }
     val showStats = carConnected && AppSettings.showHomeLiveStats(context)
@@ -232,6 +248,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
         }
     }
     val shizukuStatus = remember(shizukuTick) { HeadUnitAutoStart.status(context) }
+    val shizukuReadyNow = remember(shizukuTick) { HeadUnitAutoStart.isShizukuReady() }
 
     Column(
         Modifier
@@ -246,16 +263,43 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
             .systemBarsPadding(),
     ) {
         DashTopBar(onOpenSettings)
+
+        // 1-Tap Head Unit Server Control Card (single press Start/Stop via Shizuku)
         if (deviceRole != AppSettings.DeviceRole.CAR_DONGLE) {
-            ShizukuStatusCard(
-                status = shizukuStatus,
-                onClick = {
-                    when (shizukuStatus) {
-                        HeadUnitAutoStart.Status.OFF -> {
-                            AppSettings.setShizukuAutoStart(context, true)
-                            HeadUnitAutoStart.requestPermission()
+            HeadUnitServerCard(
+                running = serverRunning,
+                busy = serverBusy,
+                shizukuReady = shizukuReadyNow,
+                shizukuStatus = shizukuStatus,
+                onToggle = {
+                    if (serverBusy) return@HeadUnitServerCard
+                    if (!HeadUnitAutoStart.isShizukuReady()) {
+                        if (HeadUnitAutoStart.requestPermission()) {
                             shizukuTick++
+                        } else {
+                            AndroidAutoServer.openSettings(context)
                         }
+                        return@HeadUnitServerCard
+                    }
+                    serverBusy = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            if (serverRunning) {
+                                HeadUnitAutoStart.stopManual(context)
+                            } else {
+                                HeadUnitAutoStart.startManual(context)
+                            }
+                        }
+                        manualServerOverride = res.running
+                        serverBusy = false
+                        shizukuTick++
+                        if (!res.ok) {
+                            Toast.makeText(context, res.detail, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onCardClick = {
+                    when (shizukuStatus) {
                         HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
                             HeadUnitAutoStart.requestPermission()
                             shizukuTick++
@@ -266,27 +310,34 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                                 context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             } ?: onOpenSettings()
                         }
-                        HeadUnitAutoStart.Status.READY,
-                        HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> onOpenSettings()
+                        else -> onOpenSettings()
                     }
                 },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
         }
+
         AnimatedVisibility(visible = !ignoringBattery) {
             BatteryGuardCard(
                 onClick = { openBatteryOptimizationSettings(context) },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
         }
+
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             val car = painterResource(R.drawable.ic_car)
             val warning = rememberVectorPainter(Icons.Rounded.Warning)
-            val pocketHostActive = deviceRole == AppSettings.DeviceRole.POCKET_PHONE && relayState.hostRunning && state == HomeState.READY
+            val pocketHostActive = deviceRole == AppSettings.DeviceRole.POCKET_PHONE &&
+                (relayState.hostRunning || relayState.autoPilotActive) &&
+                state == HomeState.READY
             when {
                 pocketHostActive && relayState.clientConnected -> StatusRing(RingMode.FULL, car, stringResource(R.string.ring_connected))
                 pocketHostActive -> StatusRing(RingMode.SPIN, car, stringResource(R.string.ring_searching))
@@ -298,7 +349,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 state == HomeState.NOT_FOUND -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_not_found))
                 state == HomeState.WIFI_OFF -> StatusRing(RingMode.ALERT, warning, stringResource(R.string.ring_wifi_off))
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             val pin = AppSettings.relayPin(context)
             val title = when {
                 pocketHostActive && relayState.clientConnected -> stringResource(R.string.home_pocket_connected_title)
@@ -320,9 +371,10 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
             }
             val body = when {
                 pocketHostActive && relayState.clientConnected -> stringResource(R.string.relay_status_connected, relayState.connectedPeer ?: "")
-                pocketHostActive -> stringResource(R.string.home_pocket_waiting_body)
+                pocketHostActive -> relayState.autoPilotStatus ?: stringResource(R.string.home_pocket_waiting_body)
                 state == HomeState.READY && deviceRole == AppSettings.DeviceRole.POCKET_PHONE -> stringResource(R.string.home_pocket_idle_body, pin)
-                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.CAR_DONGLE -> stringResource(R.string.home_dongle_idle_body, pin)
+                state == HomeState.READY && deviceRole == AppSettings.DeviceRole.CAR_DONGLE ->
+                    relayState.autoPilotStatus ?: stringResource(R.string.home_dongle_idle_body, pin)
                 state == HomeState.READY -> stringResource(R.string.home_ready_body)
                 state == HomeState.NEEDS_TAP -> stringResource(R.string.home_needs_tap_body)
                 state == HomeState.CONNECTED -> stringResource(R.string.home_connected_body)
@@ -355,15 +407,19 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 }
                 LiveStatsPill(linkTag = linkTag, stats = liveStats, modifier = Modifier.padding(top = 10.dp))
             }
-            if (state == HomeState.NEEDS_TAP) {
-                Spacer(Modifier.height(16.dp))
+            if (state == HomeState.NEEDS_TAP && !shizukuReadyNow) {
+                Spacer(Modifier.height(14.dp))
                 MenuHint(stringResource(R.string.menu_start_server))
             }
             if (state == HomeState.NOT_FOUND) {
-                connection.suggestion?.let { found -> Spacer(Modifier.height(14.dp)); SuggestionTile(found.name) { startWireless(context, found.address, found.name) } }
+                connection.suggestion?.let { found ->
+                    Spacer(Modifier.height(14.dp))
+                    SuggestionTile(found.name) { startWireless(context, found.address, found.name) }
+                }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
         }
+
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally)) {
                 Telltale(painterResource(R.drawable.ic_server), stringResource(R.string.tile_server), if (serverRunning) Lamp.ON else Lamp.ALERT)
@@ -385,7 +441,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 )
                 Telltale(painterResource(R.drawable.ic_car), stringResource(R.string.tile_car), if (carConnected) Lamp.ON else Lamp.OFF)
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             HomeActions(state, connection, deviceRole, relayState, onOpenNearby, onOpenRelay)
         }
         DashBottomBar(
@@ -399,6 +455,91 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun HeadUnitServerCard(
+    running: Boolean,
+    busy: Boolean,
+    shizukuReady: Boolean,
+    shizukuStatus: HeadUnitAutoStart.Status,
+    onToggle: () -> Unit,
+    onCardClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dotColor = if (running) Dash.Emerald else Dash.Amber
+    val shape = RoundedCornerShape(16.dp)
+    val subText = when {
+        busy -> stringResource(R.string.home_server_working)
+        !shizukuReady && shizukuStatus == HeadUnitAutoStart.Status.NEEDS_PERMISSION -> stringResource(R.string.home_shizuku_grant)
+        !shizukuReady -> stringResource(R.string.home_shizuku_not_running)
+        running && shizukuStatus == HeadUnitAutoStart.Status.READY -> stringResource(R.string.home_shizuku_ready)
+        running -> stringResource(R.string.state_running)
+        else -> stringResource(R.string.state_off)
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, if (running) Dash.Emerald.copy(alpha = 0.45f) else Dash.TileBorder, shape)
+            .clickable(onClick = onCardClick)
+            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.home_server_card_title),
+                color = Dash.Text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(subText, color = Dash.Muted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        val pillShape = RoundedCornerShape(12.dp)
+        val pillBg = when {
+            !shizukuReady -> Dash.Amber.copy(alpha = 0.16f)
+            running -> Dash.Teal.copy(alpha = 0.18f)
+            else -> Dash.Emerald.copy(alpha = 0.18f)
+        }
+        val pillFg: Color = when {
+            !shizukuReady -> Dash.Amber
+            running -> Dash.Teal
+            else -> Dash.Emerald
+        }
+        Box(
+            Modifier
+                .clip(pillShape)
+                .background(pillBg)
+                .border(1.dp, pillFg.copy(alpha = 0.55f), pillShape)
+                .clickable(enabled = !busy, onClick = onToggle)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = pillFg)
+            } else {
+                Text(
+                    when {
+                        !shizukuReady -> stringResource(R.string.home_server_btn_open)
+                        running -> stringResource(R.string.home_server_btn_stop)
+                        else -> stringResource(R.string.home_server_btn_start)
+                    },
+                    color = pillFg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+        }
     }
 }
 
@@ -444,7 +585,7 @@ private fun LiveStatsPill(linkTag: String, stats: String, modifier: Modifier = M
         modifier
             .clip(shape)
             .background(Dash.Tile)
-            .border(1.dp, Dash.Teal.copy(alpha = 0.35f), shape)
+            .border(1.dp, Dash.Teal.copy(alpha = 0.4f), shape)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -490,10 +631,14 @@ private fun HomeActions(
 ) {
     val context = LocalContext.current
     val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
+    val showForceReset = connection.phase == ConnectionPhase.ERROR ||
+        connection.phase == ConnectionPhase.RECONNECTING ||
+        (connection.phase.isCarConnected() && connection.link == CarLink.CABLE)
+
     when (state) {
         HomeState.READY -> when (deviceRole) {
             AppSettings.DeviceRole.POCKET_PHONE -> {
-                if (relayState.hostRunning) {
+                if (relayState.hostRunning || relayState.autoPilotActive) {
                     AmberButton(stringResource(R.string.relay_stop_host), { stopPocketRelayService(context) })
                     Spacer(Modifier.height(4.dp))
                     DashLink(stringResource(R.string.home_open_hotspot)) { openHotspotSettings(context) }
@@ -516,10 +661,15 @@ private fun HomeActions(
                 Spacer(Modifier.height(4.dp))
                 DashLink(stringResource(R.string.home_stop_wireless)) { stopLink(context) }
             } else {
+                DashLink(stringResource(R.string.home_stop_wireless)) { stopLink(context) }
                 DashLink(stringResource(R.string.home_use_another_car), onOpenNearby)
             }
         }
-        HomeState.CONNECTED -> if (connection.link == CarLink.WIRELESS) DashLink(stringResource(R.string.home_disconnect)) { stopLink(context) }
+        HomeState.CONNECTED -> {
+            if (connection.link == CarLink.WIRELESS) {
+                DashLink(stringResource(R.string.home_disconnect)) { stopLink(context) }
+            }
+        }
         HomeState.NEEDS_TAP -> AmberButton(stringResource(R.string.open_aa), { AndroidAutoServer.openSettings(context) })
         HomeState.NOT_FOUND -> {
             GlowButton(stringResource(R.string.home_try_again), { retryWireless(context, connection) })
@@ -532,9 +682,26 @@ private fun HomeActions(
             DashLink(stringResource(R.string.home_try_again)) { retryWireless(context, connection) }
         }
     }
+    if (showForceReset) {
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable {
+                    forceResetCarLink(context)
+                    Toast.makeText(context, context.getString(R.string.home_force_reset_done), Toast.LENGTH_SHORT).show()
+                }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Dash.Amber, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.home_force_reset_link), color = Dash.Amber, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
-/** Zips the logs and opens the share sheet, so a tester far away can send them over any chat app. */
+/** Zips the logs and opens the share sheet. */
 @Composable
 fun SendLogsLink() {
     val context = LocalContext.current
@@ -549,7 +716,6 @@ fun SendLogsLink() {
     }
 }
 
-/** A device with the remembered car's name, one tap away. */
 @Composable
 private fun SuggestionTile(name: String, onClick: () -> Unit) {
     Row(
@@ -565,44 +731,5 @@ private fun SuggestionTile(name: String, onClick: () -> Unit) {
         Icon(painterResource(R.drawable.ic_car), contentDescription = null, tint = Dash.Teal)
         Spacer(Modifier.width(12.dp))
         Text(stringResource(R.string.home_found_nearby, name), color = Dash.Text, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-@Composable
-private fun ShizukuStatusCard(
-    status: HeadUnitAutoStart.Status,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val isAlert = status == HeadUnitAutoStart.Status.NEEDS_PERMISSION ||
-        status == HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING ||
-        status == HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD
-    val isReady = status == HeadUnitAutoStart.Status.READY
-    val accent = when {
-        isAlert -> Dash.Amber
-        isReady -> Dash.Teal
-        else -> Dash.Muted
-    }
-    val textRes = when (status) {
-        HeadUnitAutoStart.Status.OFF -> R.string.home_shizuku_off
-        HeadUnitAutoStart.Status.NEEDS_PERMISSION -> R.string.home_shizuku_grant
-        HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING -> R.string.home_shizuku_not_running
-        HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> R.string.settings_shizuku_too_old
-        HeadUnitAutoStart.Status.NO_ANDROID_AUTO -> R.string.settings_shizuku_no_aa
-        HeadUnitAutoStart.Status.READY -> R.string.home_shizuku_ready
-    }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Dash.Tile)
-            .border(1.dp, accent.copy(alpha = if (isAlert || isReady) 0.55f else 0.25f), RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_server), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Text(stringResource(textRes), color = if (isAlert || isReady) Dash.Text else Dash.Muted, style = MaterialTheme.typography.bodyMedium)
     }
 }

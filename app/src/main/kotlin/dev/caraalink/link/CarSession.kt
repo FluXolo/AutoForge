@@ -43,6 +43,9 @@ class CarSession(
     private var nativeHandle: Long = 0L
 
     @Volatile
+    private var usbConn: UsbAccessoryConnection? = null
+
+    @Volatile
     private var released = false
 
     @Volatile
@@ -269,19 +272,13 @@ class CarSession(
             return false
         }
         nativeHandle = handle
+        usbConn = conn
         val isQd = acc.manufacturer == QD_MANUFACTURER
-        val fd = try {
-            conn.detachFd()
-        } catch (e: Exception) {
-            logger.log("detachFd failed: $e")
-            conn.close()
-            NativeBridge.carSessionDestroy(handle)
-            nativeHandle = 0L
-            return false
-        }
         dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
-        if (!NativeBridge.carSessionStartCable(handle, isQd, fd)) {
+        if (!NativeBridge.carSessionStartCableIo(handle, isQd, conn.toIoBridge())) {
             dev.caraalink.aa.HeadUnitAutoStart.carGone(context, this, stopServer = false)
+            usbConn = null
+            conn.close()
             NativeBridge.carSessionDestroy(handle)
             nativeHandle = 0L
             return false
@@ -359,6 +356,8 @@ class CarSession(
         encoder?.release()
         encoder = null
         display.release()
+        usbConn?.close()
+        usbConn = null
         val h = nativeHandle
         nativeHandle = 0L
         if (h != 0L) {
@@ -418,28 +417,45 @@ class CarSession(
     }
 
     private fun openAndroidAutoViaRelay() {
-        logger.log("openAndroidAuto: Car Dongle mode -- discovering Main Phone relay")
+        logger.log("openAndroidAuto: Car Dongle mode -- checking Auto-Pilot Reverse Relay & Classic Hotspot Relay")
         Thread({
-            var found: dev.caraalink.relay.DiscoveredRelayHost? = null
+            var targetHost: String? = null
+            var targetPort = 0
+            var targetLabel = "Main Phone"
+            var usePin = true
             while (!released && mayAutoOpenAa(released, display.screen)) {
-                found = dev.caraalink.relay.RelayManager.discoverHost(context, 2_500L)
-                if (found != null) break
-                Thread.sleep(600)
+                val reversePort = dev.caraalink.relay.AutoPilotWireless.dongleLocalAaPort()
+                if (reversePort > 0) {
+                    targetHost = "127.0.0.1"
+                    targetPort = reversePort
+                    targetLabel = "Auto-Pilot"
+                    usePin = false
+                    break
+                }
+                val found = dev.caraalink.relay.RelayManager.discoverHost(context, 1_500L)
+                if (found != null) {
+                    targetHost = found.ip
+                    targetPort = found.port
+                    targetLabel = "Relay (${found.name})"
+                    usePin = true
+                    break
+                }
+                Thread.sleep(500)
             }
-            val host = found
-            if (host == null || !mayAutoOpenAa(released, display.screen)) {
+            val hostIp = targetHost
+            if (hostIp == null || targetPort <= 0 || !mayAutoOpenAa(released, display.screen)) {
                 openingAa = false
                 return@Thread
             }
-            logger.log("openAndroidAuto: connecting to Main Phone relay ${host.name} at ${host.ip}:${host.port}")
-            ConnectionStateHolder.update { it.copy(wirelessProtocol = "Relay (${host.name})") }
+            logger.log("openAndroidAuto: connecting via $targetLabel at $hostIp:$targetPort")
+            ConnectionStateHolder.update { it.copy(wirelessProtocol = targetLabel) }
             val probe = AaSessionProbe(
                 context,
                 AaSessionProbe.Config(
-                    host = host.ip,
-                    port = host.port,
+                    host = hostIp,
+                    port = targetPort,
                     maxAttempts = 8,
-                    relayPin = AppSettings.relayPin(context),
+                    relayPin = if (usePin) AppSettings.relayPin(context) else null,
                 ),
             )
             probe.onEstablished = { AndroidAutoServer.cancelNeedsTap(context) }

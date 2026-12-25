@@ -453,6 +453,14 @@ impl AdbTransport {
             .map(|s| Arc::clone(s) as Arc<dyn MirrorStream>)
     }
 
+    pub fn set_close_io_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self
+            .inner
+            .reader_drop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
     pub fn start(self: &Arc<Self>) {
         if self
             .inner

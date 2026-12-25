@@ -110,7 +110,7 @@ class DeveloperToolsActivity : Activity() {
         startActivity(
             Intent.createChooser(
                 logger.shareFileIntent(file),
-                "Share rustAAbridge logs",
+                "Share AutoForge logs",
             )
         )
     }
