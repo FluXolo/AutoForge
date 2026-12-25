@@ -103,7 +103,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
         bleBeacon = true
         wifiBand = AppSettings.WifiBandPref.AUTO_5GHZ
         if (HeadUnitAutoStart.isShizukuReady()) {
-            HeadUnitAutoStart.setEnabled(context, true)
+            AppSettings.setShizukuAutoStart(context, true)
         }
         val pm = context.getSystemService(PowerManager::class.java)
         val unrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true

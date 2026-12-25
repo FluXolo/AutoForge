@@ -11,7 +11,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.p2p.WifiP2pConfig
@@ -287,18 +286,17 @@ object AutoPilotWireless {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun detectHotspotBandLabel(app: Context, res: WifiManager.LocalOnlyHotspotReservation): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val band = runCatching { res.softApConfiguration.band }.getOrDefault(0)
-            return when {
-                (band and SoftApConfiguration.BAND_5GHZ) != 0 && (band and SoftApConfiguration.BAND_2GHZ) != 0 -> "5 GHz / 2.4 GHz Auto"
-                (band and SoftApConfiguration.BAND_5GHZ) != 0 -> "5 GHz"
-                (band and SoftApConfiguration.BAND_2GHZ) != 0 -> "2.4 GHz"
-                else -> if (RelayManager.is5GHzSupported(app)) "Auto (5 GHz ready)" else "2.4 GHz"
-            }
+        val text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { res.softApConfiguration.toString() }.getOrDefault("")
+        } else {
+            ""
         }
-        return if (RelayManager.is5GHzSupported(app)) "Auto (5 GHz ready)" else "2.4 GHz"
+        return when {
+            text.contains("5GHZ", ignoreCase = true) || text.contains("5 GHz", ignoreCase = true) -> "5 GHz"
+            RelayManager.is5GHzSupported(app) -> "Auto (5 GHz ready)"
+            else -> "2.4 GHz"
+        }
     }
 
     private fun startP2pFallback(app: Context, log: DiagnosticLogger, pin: String) {
@@ -316,7 +314,7 @@ object AutoPilotWireless {
         val bandPref = AppSettings.autoPilotWifiBand(app)
         val want5Ghz = bandPref != AppSettings.WifiBandPref.BAND_2GHZ && RelayManager.is5GHzSupported(app)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val chosenBand = if (want5Ghz) WifiP2pConfig.GROUP_OPERATING_BAND_5GHZ else WifiP2pConfig.GROUP_OPERATING_BAND_2GHZ
+            val chosenBand = if (want5Ghz) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
             val bandLabel = if (want5Ghz) "5 GHz (Wi-Fi Direct)" else "2.4 GHz (Wi-Fi Direct)"
             val suffix = (1000..9999).random()
             val pass = "AF${(100000..999999).random()}"
