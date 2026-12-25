@@ -249,6 +249,9 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
     }
     val shizukuStatus = remember(shizukuTick) { HeadUnitAutoStart.status(context) }
     val shizukuReadyNow = remember(shizukuTick) { HeadUnitAutoStart.isShizukuReady() }
+    val preFlightReport = remember(shizukuTick, serverRunning, ignoringBattery, deviceRole, relayState, connection.phase) {
+        dev.caraalink.diagnostics.PreFlightChecker.evaluate(context, serverRunningOverride = serverRunning)
+    }
 
     Column(
         Modifier
@@ -323,6 +326,14 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
         }
+
+        PreFlightChecklistCard(
+            report = preFlightReport,
+            onRefresh = { shizukuTick++ },
+            onOpenRelay = onOpenRelay,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            initiallyExpanded = false,
+        )
 
         Column(
             Modifier

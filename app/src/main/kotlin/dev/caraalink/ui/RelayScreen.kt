@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.text.InputType
 import android.widget.EditText
 import android.widget.Toast
@@ -38,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +55,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.caraalink.R
+import dev.caraalink.aa.HeadUnitAutoStart
+import dev.caraalink.diagnostics.DiagnosticLogger
+import dev.caraalink.diagnostics.PreFlightChecker
+import dev.caraalink.relay.BleAutoPilot
 import dev.caraalink.relay.RelayManager
 import dev.caraalink.relay.RelayStateHolder
 import dev.caraalink.relay.RelayUiState
@@ -72,16 +78,73 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
     var btEnabled by remember { mutableStateOf(AppSettings.btAutoConnectEnabled(context)) }
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
     var autoPilot by remember { mutableStateOf(AppSettings.autoPilotEnabled(context)) }
+    var bleBeacon by remember { mutableStateOf(AppSettings.autoPilotBleEnabled(context)) }
+    var powerWake by remember { mutableStateOf(AppSettings.dongleAutoWakeOnPower(context)) }
+    var pocketAlwaysReady by remember { mutableStateOf(AppSettings.pocketAlwaysReady(context)) }
+    var wifiBand by remember { mutableStateOf(AppSettings.autoPilotWifiBand(context)) }
     var kioskDim by remember { mutableStateOf(AppSettings.dongleKioskDim(context)) }
     var pairedMainName by remember { mutableStateOf(AppSettings.donglePairedMainName(context)) }
     var probing by remember { mutableStateOf(false) }
     var probeStatus by remember { mutableStateOf<String?>(null) }
+    var checkTick by remember { mutableIntStateOf(0) }
 
     var relayState by remember { mutableStateOf(RelayStateHolder.state) }
     DisposableEffect(Unit) {
         val listener: (RelayUiState) -> Unit = { relayState = it }
         RelayStateHolder.addListener(listener)
         onDispose { RelayStateHolder.removeListener(listener) }
+    }
+
+    val applySetAndForget: (AppSettings.DeviceRole) -> Unit = { targetRole ->
+        AppSettings.setAutoPilotEnabled(context, true)
+        AppSettings.setAutoPilotBleEnabled(context, true)
+        AppSettings.setAutoPilotWifiBand(context, AppSettings.WifiBandPref.AUTO_5GHZ)
+        autoPilot = true
+        bleBeacon = true
+        wifiBand = AppSettings.WifiBandPref.AUTO_5GHZ
+        if (HeadUnitAutoStart.isShizukuReady()) {
+            HeadUnitAutoStart.setEnabled(context, true)
+        }
+        val pm = context.getSystemService(PowerManager::class.java)
+        val unrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        if (!unrestricted) {
+            openBatteryOptimizationSettings(context)
+        }
+        if (targetRole == AppSettings.DeviceRole.POCKET_PHONE) {
+            AppSettings.setPocketAlwaysReady(context, true)
+            pocketAlwaysReady = true
+            BleAutoPilot.armBackgroundBleScan(context)
+            startPocketRelayService(context)
+            Toast.makeText(context, context.getString(R.string.setforget_done_pocket), Toast.LENGTH_LONG).show()
+        } else if (targetRole == AppSettings.DeviceRole.CAR_DONGLE) {
+            AppSettings.setDongleAutoWakeOnPower(context, true)
+            AppSettings.setDongleKioskDim(context, true)
+            powerWake = true
+            kioskDim = true
+            startDongleAutoPilotService(context)
+            Toast.makeText(context, context.getString(R.string.setforget_done_dongle), Toast.LENGTH_LONG).show()
+        }
+        checkTick++
+    }
+    var pendingSetAndForgetRole by remember { mutableStateOf<AppSettings.DeviceRole?>(null) }
+    val setAndForgetPerms = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        val r = pendingSetAndForgetRole
+        pendingSetAndForgetRole = null
+        if (r != null) applySetAndForget(r)
+        checkTick++
+    }
+    val launchSetAndForget: (AppSettings.DeviceRole) -> Unit = { targetRole ->
+        val needed = PreFlightChecker.requiredWirelessPermissions(targetRole).filter { perm ->
+            context.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isNotEmpty()) {
+            pendingSetAndForgetRole = targetRole
+            setAndForgetPerms.launch(needed.toTypedArray())
+        } else {
+            applySetAndForget(targetRole)
+        }
     }
 
     val pickCarBt = {
@@ -134,8 +197,10 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                 selected = role == AppSettings.DeviceRole.NORMAL,
             ) {
                 if (relayState.hostRunning || relayState.autoPilotActive) stopPocketRelayService(context)
+                BleAutoPilot.disarmBackgroundBleScan(context)
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.NORMAL)
                 role = AppSettings.DeviceRole.NORMAL
+                checkTick++
             }
 
             RoleOptionCard(
@@ -146,6 +211,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             ) {
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.POCKET_PHONE)
                 role = AppSettings.DeviceRole.POCKET_PHONE
+                checkTick++
             }
 
             RoleOptionCard(
@@ -155,12 +221,34 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                 selected = role == AppSettings.DeviceRole.CAR_DONGLE,
             ) {
                 if (relayState.hostRunning) stopPocketRelayService(context)
+                BleAutoPilot.disarmBackgroundBleScan(context)
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.CAR_DONGLE)
                 role = AppSettings.DeviceRole.CAR_DONGLE
+                checkTick++
+            }
+
+            if (role != AppSettings.DeviceRole.NORMAL) {
+                Spacer(Modifier.height(6.dp))
+                val preFlight = remember(checkTick, role, relayState, autoPilot, bleBeacon, powerWake, pocketAlwaysReady) {
+                    PreFlightChecker.evaluate(context)
+                }
+                PreFlightChecklistCard(
+                    report = preFlight,
+                    onRefresh = { checkTick++ },
+                    initiallyExpanded = !preFlight.allReady,
+                )
             }
 
             AnimatedVisibility(visible = role == AppSettings.DeviceRole.POCKET_PHONE) {
                 Column(Modifier.padding(top = 8.dp)) {
+                    RelayTileCard {
+                        Text(stringResource(R.string.setforget_title), color = Dash.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.setforget_pocket_body), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(12.dp))
+                        GlowButton(stringResource(R.string.setforget_btn), { launchSetAndForget(AppSettings.DeviceRole.POCKET_PHONE) })
+                    }
+
                     RelayTileCard {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -177,6 +265,8 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 if (relayState.hostRunning) {
                                     stopPocketRelayService(context)
                                     startPocketRelayService(context)
+                                } else if (pocketAlwaysReady) {
+                                    BleAutoPilot.armBackgroundBleScan(context)
                                 }
                             }) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Dash.Teal, modifier = Modifier.size(18.dp))
@@ -204,9 +294,45 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        if (relayState.bleBeaconActive || !relayState.wifiBandInfo.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (relayState.bleBeaconActive) {
+                                    MiniStatusChip(stringResource(R.string.autopilot_ble_badge_on), Dash.Emerald)
+                                }
+                                relayState.wifiBandInfo?.let { band ->
+                                    MiniStatusChip(stringResource(R.string.autopilot_band_badge, band), Dash.Teal)
+                                }
+                            }
+                        }
                         relayState.lastError?.let { err ->
                             Spacer(Modifier.height(4.dp))
                             Text(err, color = Dash.Amber, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_always_ready_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(stringResource(R.string.autopilot_always_ready_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = pocketAlwaysReady,
+                                onCheckedChange = { on ->
+                                    AppSettings.setPocketAlwaysReady(context, on)
+                                    pocketAlwaysReady = on
+                                    if (on) {
+                                        BleAutoPilot.armBackgroundBleScan(context)
+                                    } else {
+                                        BleAutoPilot.disarmBackgroundBleScan(context)
+                                    }
+                                    checkTick++
+                                },
+                            )
                         }
                         Spacer(Modifier.height(14.dp))
                         if (relayState.hostRunning || relayState.autoPilotActive) {
@@ -246,6 +372,14 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             AnimatedVisibility(visible = role == AppSettings.DeviceRole.CAR_DONGLE) {
                 Column(Modifier.padding(top = 8.dp)) {
                     RelayTileCard {
+                        Text(stringResource(R.string.setforget_title), color = Dash.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.setforget_dongle_body), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(12.dp))
+                        GlowButton(stringResource(R.string.setforget_btn), { launchSetAndForget(AppSettings.DeviceRole.CAR_DONGLE) })
+                    }
+
+                    RelayTileCard {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -261,8 +395,79 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 onCheckedChange = { on ->
                                     AppSettings.setAutoPilotEnabled(context, on)
                                     autoPilot = on
+                                    checkTick++
                                 },
                             )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_ble_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(stringResource(R.string.autopilot_ble_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = bleBeacon,
+                                onCheckedChange = { on ->
+                                    AppSettings.setAutoPilotBleEnabled(context, on)
+                                    bleBeacon = on
+                                    checkTick++
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.autopilot_power_wake_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(stringResource(R.string.autopilot_power_wake_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = powerWake,
+                                onCheckedChange = { on ->
+                                    AppSettings.setDongleAutoWakeOnPower(context, on)
+                                    powerWake = on
+                                    checkTick++
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(stringResource(R.string.autopilot_band_title), color = Dash.Muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                AppSettings.WifiBandPref.AUTO_5GHZ to stringResource(R.string.autopilot_band_auto),
+                                AppSettings.WifiBandPref.BAND_5GHZ to stringResource(R.string.autopilot_band_5g),
+                                AppSettings.WifiBandPref.BAND_2GHZ to stringResource(R.string.autopilot_band_2g),
+                            ).forEach { (pref, label) ->
+                                val active = wifiBand == pref
+                                val pillShape = RoundedCornerShape(10.dp)
+                                Text(
+                                    label,
+                                    color = if (active) Dash.Teal else Dash.Muted,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(pillShape)
+                                        .background(if (active) Dash.Teal.copy(alpha = 0.16f) else Dash.Track)
+                                        .border(1.dp, if (active) Dash.Teal else Dash.TileBorder, pillShape)
+                                        .clickable {
+                                            AppSettings.setAutoPilotWifiBand(context, pref)
+                                            wifiBand = pref
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(
@@ -304,6 +509,17 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                     kioskDim = on
                                 },
                             )
+                        }
+                        if (relayState.bleBeaconActive || !relayState.wifiBandInfo.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (relayState.bleBeaconActive) {
+                                    MiniStatusChip(stringResource(R.string.autopilot_ble_badge_on), Dash.Emerald)
+                                }
+                                relayState.wifiBandInfo?.let { band ->
+                                    MiniStatusChip(stringResource(R.string.autopilot_band_badge, band), Dash.Teal)
+                                }
+                            }
                         }
                         relayState.autoPilotStatus?.let { st ->
                             Spacer(Modifier.height(8.dp))
@@ -414,6 +630,28 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             }
 
             Spacer(Modifier.height(8.dp))
+            RelayTileCard {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        scope.launch {
+                            runCatching { withContext(Dispatchers.IO) { DiagnosticLogger(context, "relay").shareAllLogsIntent() } }
+                                .onSuccess { context.startActivity(Intent.createChooser(it, null)) }
+                                .onFailure { Toast.makeText(context, it.toString(), Toast.LENGTH_LONG).show() }
+                        }
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.relay_paired_logs_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Spacer(Modifier.height(3.dp))
+                        Text(stringResource(R.string.relay_paired_logs_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.relay_paired_logs_btn), color = Dash.Teal, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                }
+            }
+
             RelayTileCard {
                 Row(
                     Modifier.fillMaxWidth().clickable { onOpenNearby() },
@@ -531,6 +769,22 @@ private fun RoleOptionCard(
             Icon(Icons.Rounded.Check, contentDescription = null, tint = Dash.Teal, modifier = Modifier.size(22.dp))
         }
     }
+}
+
+@Composable
+private fun MiniStatusChip(text: String, color: androidx.compose.ui.graphics.Color) {
+    val shape = RoundedCornerShape(10.dp)
+    Text(
+        text,
+        color = color,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.ExtraBold,
+        modifier = Modifier
+            .clip(shape)
+            .background(color.copy(alpha = 0.16f))
+            .border(1.dp, color.copy(alpha = 0.5f), shape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    )
 }
 
 @Composable

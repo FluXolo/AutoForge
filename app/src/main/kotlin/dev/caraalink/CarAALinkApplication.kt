@@ -45,6 +45,13 @@ class CarAALinkApplication : Application() {
         }.getOrDefault("not installed")
         logger.log("phone=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} " +
             "sdk=${android.os.Build.VERSION.SDK_INT} androidAuto=$androidAuto")
+        // Re-arm zero-touch OS background BLE Auto-Pilot scan on Main Phone startup.
+        if (dev.caraalink.settings.AppSettings.deviceRole(this) == dev.caraalink.settings.AppSettings.DeviceRole.POCKET_PHONE &&
+            dev.caraalink.settings.AppSettings.autoPilotEnabled(this) &&
+            dev.caraalink.settings.AppSettings.pocketAlwaysReady(this)
+        ) {
+            dev.caraalink.relay.BleAutoPilot.armBackgroundBleScan(this)
+        }
     }
 
     /**

@@ -288,4 +288,37 @@
     <string name="autopilot_routines_btn">Samsung Modes &amp; Routines guide</string>
     <string name="autopilot_routines_title">Hands-Free Routine Setup</string>
     <string name="autopilot_routines_body">Want instant zero-touch wireless on Samsung (One UI)?\n\n1. Open Settings → Modes and Routines → Routines → +.\n2. IF: Bluetooth device → select your car.\n3. THEN: Keep Mobile Hotspot on (optional fallback) and open AutoForge.\n4. When Bluetooth disconnects: turn Mobile Hotspot off.\n\nWith Auto-Pilot enabled, your Spare Phone uses LocalOnlyHotspot / Wi-Fi Direct automatically so your Main Phone keeps 4G/5G mobile data active.</string>
+
+    <string name="preflight_title">Pre-Flight Checklist</string>
+    <string name="preflight_all_ready">%1$d/%2$d Ready</string>
+    <string name="preflight_issues">%1$d fix needed</string>
+    <string name="preflight_fix_connect">Connect</string>
+    <string name="preflight_fix_grant">Grant</string>
+    <string name="preflight_fix_open">Open</string>
+    <string name="preflight_fix_start">Start</string>
+    <string name="preflight_fix_allow">Allow</string>
+    <string name="preflight_fix_enable">Enable</string>
+
+    <string name="setforget_title">Zero-Touch Set &amp; Forget</string>
+    <string name="setforget_pocket_body">One tap arms encrypted BLE background wakeup, unrestricted battery, Shizuku auto-start, and low-latency Wi-Fi so your pocket phone connects automatically whenever you start the car.</string>
+    <string name="setforget_dongle_body">One tap arms car-power auto-wake, encrypted BLE beacon (zero BT pairing needed), 5 GHz preferred Wi-Fi, and Kiosk dim — plug the Spare Phone into your car and forget it.</string>
+    <string name="setforget_btn">Enable Set &amp; Forget</string>
+    <string name="setforget_done_pocket">Set &amp; Forget armed on Main Phone — leave it in your pocket!</string>
+    <string name="setforget_done_dongle">Set &amp; Forget armed on Spare Phone — leave it plugged in your car!</string>
+
+    <string name="autopilot_ble_title">BLE Zero-Pairing Beacon</string>
+    <string name="autopilot_ble_summary">Encrypted AES-256-GCM BLE wake — connects automatically even when Classic BT is busy with car audio</string>
+    <string name="autopilot_ble_badge_on">BLE Beacon Active</string>
+    <string name="autopilot_power_wake_title">Auto-wake on car USB power</string>
+    <string name="autopilot_power_wake_summary">Starts Auto-Pilot automatically when car ignition powers USB and sleeps 15s after shutoff</string>
+    <string name="autopilot_always_ready_title">Always-ready pocket BLE wakeup</string>
+    <string name="autopilot_always_ready_summary">OS-offloaded ultra-low-power BLE scan survives reboots and wakes Pocket Relay automatically</string>
+    <string name="autopilot_band_title">Preferred Wi-Fi band</string>
+    <string name="autopilot_band_auto">Auto (5 GHz)</string>
+    <string name="autopilot_band_5g">5 GHz</string>
+    <string name="autopilot_band_2g">2.4 GHz</string>
+    <string name="autopilot_band_badge">Wi-Fi: %1$s</string>
+    <string name="relay_paired_logs_title">Paired Diagnostics Export</string>
+    <string name="relay_paired_logs_summary">Exports role-tagged logs (MAIN / SPARE) with a live Pre-Flight snapshot for fast troubleshooting.</string>
+    <string name="relay_paired_logs_btn">Export This Phone\'s Logs</string>
 </resources>

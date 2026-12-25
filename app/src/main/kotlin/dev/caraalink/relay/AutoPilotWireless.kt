@@ -11,8 +11,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
@@ -73,6 +75,7 @@ object AutoPilotWireless {
     @Volatile private var p2pManager: WifiP2pManager? = null
     @Volatile private var savedBrightness: Int? = null
     @Volatile private var offerThread: Thread? = null
+    @Volatile private var dongleWifiLock: WifiManager.WifiLock? = null
 
     // ---- Pocket (Main Phone) state ----
     private val pocketActive = AtomicBoolean(false)
@@ -80,6 +83,10 @@ object AutoPilotWireless {
     @Volatile private var pocketAcceptThread: Thread? = null
     @Volatile private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var activeClientThread: Thread? = null
+    @Volatile private var pocketWifiLock: WifiManager.WifiLock? = null
+    @Volatile private var activeOfferKey: String? = null
+    @Volatile private var activeOfferAtMs: Long = 0L
+    private val pocketShizukuToken = Any()
 
     fun dongleLocalAaPort(): Int =
         if (dongleActive.get() && reverseBridgeHandle != 0L &&
@@ -162,6 +169,7 @@ object AutoPilotWireless {
             Thread({ HeadUnitAutoStart.ensureRadiosViaShizuku(app) }, "AP-radios").start()
         }
 
+        dongleWifiLock = acquireLowLatencyWifiLock(app, "autoforge:dongle-ap")
         startLocalHotspotOrP2p(app, log, pin)
     }
 
@@ -171,6 +179,7 @@ object AutoPilotWireless {
         val log = DiagnosticLogger(app, "autopilot-dongle")
         log.log("stopping Auto-Pilot Car Dongle mode")
 
+        BleAutoPilot.stopBeacon(app)
         offerThread?.interrupt()
         offerThread = null
 
@@ -184,6 +193,9 @@ object AutoPilotWireless {
         }
         p2pManager = null
         p2pChannel = null
+
+        releaseWifiLock(dongleWifiLock)
+        dongleWifiLock = null
 
         val h = reverseBridgeHandle
         reverseBridgeHandle = 0L
@@ -199,6 +211,8 @@ object AutoPilotWireless {
                 clientConnected = false,
                 connectedPeer = null,
                 autoPilotStatus = null,
+                bleBeaconActive = false,
+                wifiBandInfo = null,
             )
         }
     }
@@ -231,9 +245,13 @@ object AutoPilotWireless {
                             startP2pFallback(app, log, pin)
                             return
                         }
-                        log.log("LocalOnlyHotspot up ssid=$ssid")
+                        val bandLabel = detectHotspotBandLabel(app, reservation)
+                        log.log("LocalOnlyHotspot up ssid=$ssid band=$bandLabel")
                         RelayStateHolder.update {
-                            it.copy(autoPilotStatus = "Hotspot ready ($ssid) · Reaching Main phone…")
+                            it.copy(
+                                autoPilotStatus = "Hotspot ready ($ssid) · Reaching Main phone…",
+                                wifiBandInfo = bandLabel,
+                            )
                         }
                         startOfferLoop(app, log, ssid, pass, pin)
                     }
@@ -269,6 +287,20 @@ object AutoPilotWireless {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun detectHotspotBandLabel(app: Context, res: WifiManager.LocalOnlyHotspotReservation): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val band = runCatching { res.softApConfiguration.band }.getOrDefault(0)
+            return when {
+                (band and SoftApConfiguration.BAND_5GHZ) != 0 && (band and SoftApConfiguration.BAND_2GHZ) != 0 -> "5 GHz / 2.4 GHz Auto"
+                (band and SoftApConfiguration.BAND_5GHZ) != 0 -> "5 GHz"
+                (band and SoftApConfiguration.BAND_2GHZ) != 0 -> "2.4 GHz"
+                else -> if (RelayManager.is5GHzSupported(app)) "Auto (5 GHz ready)" else "2.4 GHz"
+            }
+        }
+        return if (RelayManager.is5GHzSupported(app)) "Auto (5 GHz ready)" else "2.4 GHz"
+    }
+
     private fun startP2pFallback(app: Context, log: DiagnosticLogger, pin: String) {
         if (!hasHotspotPermission(app)) {
             RelayStateHolder.update {
@@ -280,25 +312,52 @@ object AutoPilotWireless {
         val ch = pm.initialize(app, mainHandler.looper, null) ?: return
         p2pManager = pm
         p2pChannel = ch
+
+        val bandPref = AppSettings.autoPilotWifiBand(app)
+        val want5Ghz = bandPref != AppSettings.WifiBandPref.BAND_2GHZ && RelayManager.is5GHzSupported(app)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val chosenBand = if (want5Ghz) WifiP2pConfig.GROUP_OPERATING_BAND_5GHZ else WifiP2pConfig.GROUP_OPERATING_BAND_2GHZ
+            val bandLabel = if (want5Ghz) "5 GHz (Wi-Fi Direct)" else "2.4 GHz (Wi-Fi Direct)"
+            val suffix = (1000..9999).random()
+            val pass = "AF${(100000..999999).random()}"
+            val cfg = runCatching {
+                WifiP2pConfig.Builder()
+                    .setNetworkName("DIRECT-AF-$suffix")
+                    .setPassphrase(pass)
+                    .setGroupOperatingBand(chosenBand)
+                    .build()
+            }.getOrNull()
+            if (cfg != null) {
+                runCatching {
+                    pm.createGroup(ch, cfg, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            onP2pGroupCreated(app, log, pm, ch, pin, bandLabel)
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            log.log("Wi-Fi Direct $bandLabel createGroup failed reason=$reason -- trying default band")
+                            if (dongleActive.get()) {
+                                createDefaultP2pGroup(app, log, pm, ch, pin)
+                            }
+                        }
+                    })
+                }.onSuccess { return }
+            }
+        }
+        createDefaultP2pGroup(app, log, pm, ch, pin)
+    }
+
+    private fun createDefaultP2pGroup(
+        app: Context,
+        log: DiagnosticLogger,
+        pm: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        pin: String,
+    ) {
         runCatching {
             pm.createGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    mainHandler.postDelayed({
-                        if (!dongleActive.get()) return@postDelayed
-                        runCatching {
-                            pm.requestGroupInfo(ch) { group ->
-                                val ssid = group?.networkName
-                                val pass = group?.passphrase
-                                if (!ssid.isNullOrBlank() && !pass.isNullOrBlank() && dongleActive.get()) {
-                                    log.log("Wi-Fi Direct GO ready ssid=$ssid")
-                                    RelayStateHolder.update {
-                                        it.copy(autoPilotStatus = "Wi-Fi Direct ready ($ssid) · Reaching Main phone…")
-                                    }
-                                    startOfferLoop(app, log, ssid, pass, pin)
-                                }
-                            }
-                        }
-                    }, 800L)
+                    onP2pGroupCreated(app, log, pm, ch, pin, "2.4 GHz (Wi-Fi Direct)")
                 }
 
                 override fun onFailure(reason: Int) {
@@ -311,11 +370,47 @@ object AutoPilotWireless {
         }
     }
 
+    private fun onP2pGroupCreated(
+        app: Context,
+        log: DiagnosticLogger,
+        pm: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        pin: String,
+        bandLabel: String,
+    ) {
+        mainHandler.postDelayed({
+            if (!dongleActive.get()) return@postDelayed
+            runCatching {
+                pm.requestGroupInfo(ch) { group ->
+                    val ssid = group?.networkName
+                    val pass = group?.passphrase
+                    val freq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) group?.frequency ?: 0 else 0
+                    val actualBand = when {
+                        freq >= 4900 -> "5 GHz ($freq MHz)"
+                        freq > 0 -> "2.4 GHz ($freq MHz)"
+                        else -> bandLabel
+                    }
+                    if (!ssid.isNullOrBlank() && !pass.isNullOrBlank() && dongleActive.get()) {
+                        log.log("Wi-Fi Direct GO ready ssid=$ssid band=$actualBand")
+                        RelayStateHolder.update {
+                            it.copy(
+                                autoPilotStatus = "Wi-Fi Direct ready ($ssid) · Reaching Main phone…",
+                                wifiBandInfo = actualBand,
+                            )
+                        }
+                        startOfferLoop(app, log, ssid, pass, pin)
+                    }
+                }
+            }
+        }, 800L)
+    }
+
     private fun startOfferLoop(app: Context, log: DiagnosticLogger, ssid: String, pass: String, pin: String) {
         offerThread?.interrupt()
         val t = Thread({
             val pinHash = NativeBridge.relayPinDigestHex(pin)
             var warnedMissingAddr = false
+            var lastBeaconIps: List<String> = emptyList()
             while (dongleActive.get() && !Thread.currentThread().isInterrupted) {
                 if (reverseBridgeHandle != 0L && NativeBridge.relayReverseBridgeIsConnected(reverseBridgeHandle)) {
                     try {
@@ -325,25 +420,36 @@ object AutoPilotWireless {
                     }
                     continue
                 }
+                val ips = detectLocalApIps()
+                if (ips.isNotEmpty() && ips != lastBeaconIps) {
+                    lastBeaconIps = ips
+                    // Always advertise the AES-256-GCM BLE beacon so Main Phone connects even without Classic BT pairing!
+                    BleAutoPilot.updateBeaconIps(app, ssid, pass, ips, REVERSE_PORT, pin)
+                }
                 // Re-read dynamically every cycle so picking Main Phone in UI takes effect immediately.
                 val mainAddr = AppSettings.donglePairedMainAddress(app)
                 if (mainAddr.isNullOrBlank()) {
                     if (!warnedMissingAddr) {
                         warnedMissingAddr = true
-                        log.log("no paired Main Phone selected yet for Auto-Pilot BT handoff")
+                        log.log("no paired Main Phone selected — relying on BLE Auto-Pilot beacon")
                         RelayStateHolder.update {
-                            it.copy(autoPilotStatus = "Hotspot ready ($ssid) · Pair & select your Main Phone in Wireless")
+                            it.copy(
+                                autoPilotStatus = if (BleAutoPilot.isBeaconRunning()) {
+                                    "BLE Beacon + Hotspot ready ($ssid) · Waiting for Main Phone…"
+                                } else {
+                                    "Hotspot ready ($ssid) · Pair Main Phone or enable BLE Beacon"
+                                },
+                            )
                         }
                     }
                     try {
-                        Thread.sleep(3_000L)
+                        Thread.sleep(2_500L)
                     } catch (_: InterruptedException) {
                         break
                     }
                     continue
                 }
                 warnedMissingAddr = false
-                val ips = detectLocalApIps()
                 if (ips.isNotEmpty()) {
                     sendOfferOverBt(app, log, mainAddr, ssid, pass, ips, pinHash)
                 } else {
@@ -479,9 +585,19 @@ object AutoPilotWireless {
         if (!pocketActive.compareAndSet(false, true)) return
         val app = context.applicationContext
         val log = DiagnosticLogger(app, "autopilot-pocket")
+        pocketWifiLock = acquireLowLatencyWifiLock(app, "autoforge:pocket-relay")
+
+        // Start zero-BT-pairing BLE Auto-Pilot scanner + arm OS background scan!
+        BleAutoPilot.startActiveBleScan(app)
+        if (AppSettings.pocketAlwaysReady(app)) {
+            BleAutoPilot.armBackgroundBleScan(app)
+        }
+
         if (!hasBtConnectPermission(app)) {
-            log.log("BLUETOOTH_CONNECT not granted -- skipping Auto-Pilot BT listener")
-            pocketActive.set(false)
+            log.log("BLUETOOTH_CONNECT not granted -- skipping Classic BT RFCOMM listener")
+            if (!BleAutoPilot.isActiveScanning()) {
+                pocketActive.set(false)
+            }
             return
         }
         val bm = app.getSystemService(BluetoothManager::class.java)
@@ -501,9 +617,16 @@ object AutoPilotWireless {
                     adapter.listenUsingRfcommWithServiceRecord("AutoForge", AUTOPILOT_BT_UUID)
                 }
                 btServerSocket = server
-                log.log("Auto-Pilot BT RFCOMM listener ready")
+                log.log("Auto-Pilot BT RFCOMM + BLE listeners ready")
                 RelayStateHolder.update {
-                    it.copy(autoPilotActive = true, autoPilotStatus = "Listening for Spare Phone (Bluetooth + Hotspot)…")
+                    it.copy(
+                        autoPilotActive = true,
+                        autoPilotStatus = if (BleAutoPilot.isActiveScanning()) {
+                            "Listening for Spare Phone (BLE Beacon + Bluetooth)…"
+                        } else {
+                            "Listening for Spare Phone (Bluetooth + Hotspot)…"
+                        },
+                    )
                 }
                 while (pocketActive.get()) {
                     val sock = try {
@@ -528,7 +651,10 @@ object AutoPilotWireless {
 
     fun stopPocketAutoPilotListener(context: Context) {
         pocketActive.set(false)
+        activeOfferKey = null
+        activeOfferAtMs = 0L
         NativeBridge.relayReverseClientStop()
+        BleAutoPilot.stopActiveBleScan(context.applicationContext)
         runCatching { btServerSocket?.close() }
         btServerSocket = null
         pocketAcceptThread?.interrupt()
@@ -536,9 +662,55 @@ object AutoPilotWireless {
         activeClientThread?.interrupt()
         activeClientThread = null
         releaseWifiRequest(context.applicationContext)
+        releaseWifiLock(pocketWifiLock)
+        pocketWifiLock = null
         RelayStateHolder.update {
-            it.copy(autoPilotActive = false, autoPilotStatus = null)
+            it.copy(autoPilotActive = false, autoPilotStatus = null, bleBeaconActive = false, wifiBandInfo = null)
         }
+    }
+
+    /**
+     * Shared entry point for BOTH Classic BT RFCOMM and encrypted BLE GATT offers.
+     * Deduplicates concurrent arrivals for the same `(ssid, port)` so dual-path
+     * discovery never churns an active tunnel.
+     */
+    @Synchronized
+    fun acceptVerifiedOffer(
+        app: Context,
+        log: DiagnosticLogger,
+        ssid: String,
+        pass: String,
+        ips: List<String>,
+        port: Int,
+        pin: String,
+        via: String,
+    ) {
+        val key = "$ssid:$port"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == activeOfferKey && RelayStateHolder.state.clientConnected) {
+            log.log("ignoring duplicate $via offer for already-connected $key")
+            return
+        }
+        if (key == activeOfferKey && now - activeOfferAtMs < 6_000L) {
+            log.log("ignoring rapid duplicate $via offer for $key")
+            return
+        }
+        activeOfferKey = key
+        activeOfferAtMs = now
+        pocketActive.set(true)
+        log.log("accepted Auto-Pilot offer via $via ssid=$ssid ips=$ips port=$port")
+        RelayStateHolder.update {
+            it.copy(
+                autoPilotActive = true,
+                autoPilotStatus = "Joining $ssid via $via (keeping 5G/4G active)…",
+                lastError = null,
+            )
+        }
+        HeadUnitAutoStart.carConnected(pocketShizukuToken)
+        if (!AndroidAutoServer.isRunning() && HeadUnitAutoStart.enabled(app)) {
+            Thread({ HeadUnitAutoStart.start(app) }, "AP-aa-warm").start()
+        }
+        joinDongleWifiAndTunnel(app, log, ssid, pass, ips, port, pin)
     }
 
     private fun handleIncomingOffer(app: Context, log: DiagnosticLogger, sock: BluetoothSocket) {
@@ -579,14 +751,7 @@ object AutoPilotWireless {
                 RelayStateHolder.update { it.copy(lastError = "Auto-Pilot PIN mismatch from Spare Phone") }
                 return
             }
-            log.log("accepted Auto-Pilot offer ssid=$ssid ips=$ips port=$port")
-            RelayStateHolder.update {
-                it.copy(autoPilotStatus = "Joining $ssid (keeping 5G/4G active)…", lastError = null)
-            }
-            if (!AndroidAutoServer.isRunning() && HeadUnitAutoStart.enabled(app)) {
-                Thread({ HeadUnitAutoStart.start(app) }, "AP-aa-warm").start()
-            }
-            joinDongleWifiAndTunnel(app, log, ssid, pass, ips.toList(), port, localPin)
+            acceptVerifiedOffer(app, log, ssid, pass, ips.toList(), port, localPin, via = "BT")
         } catch (e: Exception) {
             log.log("offer handling error: ${e.message}")
         } finally {
@@ -713,6 +878,7 @@ object AutoPilotWireless {
         activeClientThread?.interrupt()
         val t = Thread({
             var consecutiveFails = 0
+            var everConnected = false
             while (pocketActive.get() && !Thread.currentThread().isInterrupted) {
                 var connectedIp: String? = null
                 var detachedFd = -1
@@ -721,6 +887,11 @@ object AutoPilotWireless {
                     var sock: Socket? = null
                     try {
                         sock = network?.socketFactory?.createSocket() ?: Socket()
+                        runCatching {
+                            sock.sendBufferSize = 262_144
+                            sock.receiveBufferSize = 262_144
+                            sock.trafficClass = 0x10 // IPTOS_LOWDELAY
+                        }
                         sock.connect(InetSocketAddress(ip, port), 2_500)
                         sock.tcpNoDelay = true
                         // Dup the underlying OS fd before closing the Java Socket so Rust owns an
@@ -749,11 +920,14 @@ object AutoPilotWireless {
                     continue
                 }
                 consecutiveFails = 0
+                everConnected = true
+                val band = RelayManager.activeWifiBandSummary(app)
                 RelayStateHolder.update {
                     it.copy(
                         clientConnected = true,
                         connectedPeer = "Auto-Pilot ($connectedIp)",
-                        autoPilotStatus = "Connected to Car Dongle via Auto-Pilot",
+                        autoPilotStatus = if (band != null) "Connected ($band)" else "Connected to Car Dongle via Auto-Pilot",
+                        wifiBandInfo = band,
                         lastError = null,
                     )
                 }
@@ -789,12 +963,34 @@ object AutoPilotWireless {
                     }
                 }
             }
+            activeOfferKey = null
             RelayStateHolder.update {
-                it.copy(clientConnected = false, connectedPeer = null)
+                it.copy(clientConnected = false, connectedPeer = null, wifiBandInfo = null)
+            }
+            if (everConnected && HeadUnitAutoStart.enabled(app)) {
+                HeadUnitAutoStart.carGone(app, pocketShizukuToken, stopServer = true)
             }
         }, "AutoPilot-rev-client").also { it.isDaemon = true }
         activeClientThread = t
         t.start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireLowLatencyWifiLock(app: Context, tag: String): WifiManager.WifiLock? = runCatching {
+        val wm = app.applicationContext.getSystemService(WifiManager::class.java) ?: return@runCatching null
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wm.createWifiLock(mode, tag).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }.getOrNull()
+
+    private fun releaseWifiLock(lock: WifiManager.WifiLock?) {
+        runCatching { if (lock?.isHeld == true) lock.release() }
     }
 
     private fun releaseWifiRequest(app: Context) {

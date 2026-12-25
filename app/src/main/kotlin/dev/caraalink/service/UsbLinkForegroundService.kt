@@ -49,6 +49,7 @@ class UsbLinkForegroundService : Service() {
     private var session: CarSession? = null
     private var pendingAccessory: UsbAccessory? = null
     private var detachStopRunnable: Runnable? = null
+    private var powerLostRunnable: Runnable? = null
     // Confirmed from real logs (chatgpt-status.md "EIO" findings): the
     // Mirror transport dies with "read failed: EIO" after sustained use,
     // at a different request count every time -- not a fixed timeout or
@@ -168,6 +169,8 @@ class UsbLinkForegroundService : Service() {
         Log.i(TAG, "onStartCommand: action=${intent?.action}")
         when (intent?.action) {
             ACTION_START_SESSION -> {
+                powerLostRunnable?.let { handler.removeCallbacks(it) }
+                powerLostRunnable = null
                 // A replug while this service still holds a cable is the same drive, not a fresh connection.
                 val fresh = pendingAccessory == null
                 handleStart(intent) { accessory -> beginSession(accessory, fresh) }
@@ -190,11 +193,33 @@ class UsbLinkForegroundService : Service() {
                 stopSelfCleanly()
             }
             ACTION_START_AUTOPILOT_DONGLE -> {
+                powerLostRunnable?.let { handler.removeCallbacks(it) }
+                powerLostRunnable = null
                 startForegroundWithMic(wireless = false, needMic = false)
                 acquireWakeLock()
                 dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
             }
+            ACTION_CAR_POWER_LOST -> {
+                powerLostRunnable?.let { handler.removeCallbacks(it) }
+                val r = Runnable {
+                    powerLostRunnable = null
+                    val stillStreaming = session != null &&
+                        ConnectionStateHolder.snapshot.phase == ConnectionPhase.STREAMING
+                    if (!stillStreaming) {
+                        Log.i(TAG, "ACTION_CAR_POWER_LOST: 15s grace elapsed without car link -> sleeping Auto-Pilot")
+                        dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
+                        if (session == null && !pocketRelayMode && !wirelessQdMode) {
+                            stopping = true
+                            stopSelfCleanly()
+                        }
+                    }
+                }
+                powerLostRunnable = r
+                handler.postDelayed(r, 15_000L)
+            }
             ACTION_STOP_AUTOPILOT_DONGLE -> {
+                powerLostRunnable?.let { handler.removeCallbacks(it) }
+                powerLostRunnable = null
                 dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
                 if (session == null && !pocketRelayMode && !wirelessQdMode) {
                     stopping = true
@@ -780,6 +805,8 @@ class UsbLinkForegroundService : Service() {
     private fun cleanUp() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
+        powerLostRunnable?.let { handler.removeCallbacks(it) }
+        powerLostRunnable = null
         qdRearmRunnable?.let { handler.removeCallbacks(it) }
         qdRearmRunnable = null
         wirelessQdMode = false
@@ -918,6 +945,7 @@ class UsbLinkForegroundService : Service() {
         const val ACTION_STOP_POCKET_RELAY = "dev.caraalink.service.action.STOP_POCKET_RELAY"
         const val ACTION_START_AUTOPILOT_DONGLE = "dev.caraalink.service.action.START_AUTOPILOT_DONGLE"
         const val ACTION_STOP_AUTOPILOT_DONGLE = "dev.caraalink.service.action.STOP_AUTOPILOT_DONGLE"
+        const val ACTION_CAR_POWER_LOST = "dev.caraalink.service.action.CAR_POWER_LOST"
         const val ACTION_PREWARM_AA = "dev.caraalink.service.action.PREWARM_AA"
         const val ACTION_FORCE_RESET_CAR_LINK = "dev.caraalink.service.action.FORCE_RESET_CAR_LINK"
         const val ACTION_RESTART_AA = "dev.caraalink.service.action.RESTART_AA"

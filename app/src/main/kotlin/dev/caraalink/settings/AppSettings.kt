@@ -20,6 +20,7 @@ object AppSettings {
     enum class NightModePref { AUTO_SOLAR, FOLLOW_PHONE, ALWAYS_DARK, ALWAYS_LIGHT }
     enum class WirelessMode { QDLINK_WIFI, CARBITLINK_P2P }
     enum class DeviceRole { NORMAL, POCKET_PHONE, CAR_DONGLE }
+    enum class WifiBandPref { AUTO_5GHZ, BAND_5GHZ, BAND_2GHZ }
 
     private fun prefs(context: Context) =
         PreferenceManager.getDefaultSharedPreferences(context)
@@ -326,6 +327,36 @@ object AppSettings {
         prefs(context).getBoolean("dongle_kiosk_dim", true)
     fun setDongleKioskDim(context: Context, value: Boolean) =
         prefs(context).edit().putBoolean("dongle_kiosk_dim", value).apply()
+
+    fun autoPilotBleEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("autopilot_ble_enabled", true)
+    fun setAutoPilotBleEnabled(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("autopilot_ble_enabled", value).apply()
+
+    fun dongleAutoWakeOnPower(context: Context): Boolean =
+        prefs(context).getBoolean("dongle_auto_wake_on_power", true)
+    fun setDongleAutoWakeOnPower(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("dongle_auto_wake_on_power", value).apply()
+
+    fun pocketAlwaysReady(context: Context): Boolean =
+        prefs(context).getBoolean("pocket_always_ready", true)
+    fun setPocketAlwaysReady(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("pocket_always_ready", value).apply()
+
+    fun autoPilotWifiBand(context: Context): WifiBandPref =
+        when (prefs(context).getString("autopilot_wifi_band", "auto_5ghz")) {
+            "5ghz" -> WifiBandPref.BAND_5GHZ
+            "2ghz" -> WifiBandPref.BAND_2GHZ
+            else -> WifiBandPref.AUTO_5GHZ
+        }
+    fun setAutoPilotWifiBand(context: Context, pref: WifiBandPref) {
+        val v = when (pref) {
+            WifiBandPref.AUTO_5GHZ -> "auto_5ghz"
+            WifiBandPref.BAND_5GHZ -> "5ghz"
+            WifiBandPref.BAND_2GHZ -> "2ghz"
+        }
+        prefs(context).edit().putString("autopilot_wifi_band", v).apply()
+    }
 
     fun resetAdvancedToDefaults(context: Context) {
         prefs(context).edit()

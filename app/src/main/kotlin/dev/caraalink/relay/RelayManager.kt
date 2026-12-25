@@ -30,6 +30,8 @@ data class RelayUiState(
     val discoveredHost: DiscoveredRelayHost? = null,
     val autoPilotActive: Boolean = false,
     val autoPilotStatus: String? = null,
+    val bleBeaconActive: Boolean = false,
+    val wifiBandInfo: String? = null,
 )
 
 object RelayStateHolder {
@@ -93,6 +95,27 @@ object RelayManager {
         }
         return (ap + wlan + other).toList()
     }
+
+    /** Returns true if this device's Wi-Fi chip supports the 5 GHz band. */
+    fun is5GHzSupported(context: Context): Boolean = runCatching {
+        context.applicationContext.getSystemService(WifiManager::class.java)?.is5GHzBandSupported == true
+    }.getOrDefault(false)
+
+    /** Best-effort summary of the active Wi-Fi link band + speed (e.g., "5 GHz · 433 Mbps"). */
+    @Suppress("DEPRECATION")
+    fun activeWifiBandSummary(context: Context): String? = runCatching {
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return@runCatching null
+        val info = wm.connectionInfo ?: return@runCatching null
+        val freq = info.frequency
+        if (freq <= 0) return@runCatching null
+        val band = when {
+            freq >= 5900 -> "6 GHz"
+            freq >= 4900 -> "5 GHz"
+            else -> "2.4 GHz"
+        }
+        val speed = info.linkSpeed
+        if (speed > 0) "$band · $speed Mbps" else band
+    }.getOrNull()
 
     /** Finds the active Wi-Fi [Network] even when cellular is the default internet route. */
     @Suppress("DEPRECATION")

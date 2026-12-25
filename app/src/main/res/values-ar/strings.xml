@@ -283,4 +283,37 @@
     <string name="autopilot_routines_btn">دليل أوضاع وروتينات سامسونج</string>
     <string name="autopilot_routines_title">إعداد روتين تلقائي بالكامل</string>
     <string name="autopilot_routines_body">لتشغيل أسرع بدون لمس على هواتف سامسونج (One UI):\n\n1. افتح الإعدادات ← الأوضاع والروتينات ← الروتينات ← +.\n2. الشرط (IF): جهاز بلوتوث ← اختر سيارتك.\n3. الإجراء (THEN): تشغيل نقطة الاتصال (اختياري كبديل) وفتح AutoForge.\n4. عند فصل البلوتوث: إيقاف نقطة الاتصال.\n\nمع تفعيل Auto-Pilot، يستخدم الهاتف الاحتياطي شبكة محلية تلقائيًا حتى تبقى بيانات 4G/5G شغّالة على هاتفك الرئيسي.</string>
+
+    <string name="preflight_title">فحص الجاهزية الفوري</string>
+    <string name="preflight_all_ready">جاهز %1$d/%2$d</string>
+    <string name="preflight_issues">يلزم إصلاح %1$d</string>
+    <string name="preflight_fix_connect">اتصال</string>
+    <string name="preflight_fix_grant">منح الإذن</string>
+    <string name="preflight_fix_open">فتح</string>
+    <string name="preflight_fix_start">تشغيل</string>
+    <string name="preflight_fix_allow">سماح</string>
+    <string name="preflight_fix_enable">تفعيل</string>
+
+    <string name="setforget_title">إعداد تلقائي كامل (وصّل وانسَ)</string>
+    <string name="setforget_pocket_body">ضغطة واحدة تفعّل الاستيقاظ التلقائي عبر BLE المشفّر والبطارية غير المقيّدة وShizuku وواي فاي منخفض التأخير ليتصل هاتفك في جيبك تلقائيًا فور تشغيل السيارة.</string>
+    <string name="setforget_dongle_body">ضغطة واحدة تفعّل التشغيل التلقائي مع كهرباء السيارة وإشارة BLE المشفّرة (بدون اقتران بلوتوث) وواي فاي 5GHz وتعتيم الشاشة — اترك الهاتف الاحتياطي في السيارة وانسه.</string>
+    <string name="setforget_btn">تفعيل الوضع التلقائي الكامل</string>
+    <string name="setforget_done_pocket">تم تفعيل الوضع التلقائي على الهاتف الرئيسي — اتركه في جيبك!</string>
+    <string name="setforget_done_dongle">تم تفعيل الوضع التلقائي على الهاتف الاحتياطي — اتركه موصولًا بالسيارة!</string>
+
+    <string name="autopilot_ble_title">إشارة BLE بدون اقتران</string>
+    <string name="autopilot_ble_summary">استيقاظ تلقائي مشفّر AES-256-GCM يعمل حتى عندما يكون البلوتوث مشغولًا بصوت السيارة</string>
+    <string name="autopilot_ble_badge_on">إشارة BLE نشطة</string>
+    <string name="autopilot_power_wake_title">تشغيل تلقائي مع كهرباء USB السيارة</string>
+    <string name="autopilot_power_wake_summary">يشغّل Auto-Pilot تلقائيًا عند تشغيل السيارة ويطفئه بعد 15 ثانية من إيقاف المحرك</string>
+    <string name="autopilot_always_ready_title">استيقاظ دائم من الجيب عبر BLE</string>
+    <string name="autopilot_always_ready_summary">فحص BLE منخفض الطاقة على مستوى النظام يستمر بعد إعادة التشغيل ويشغّل الربط تلقائيًا</string>
+    <string name="autopilot_band_title">نطاق الواي فاي المفضّل</string>
+    <string name="autopilot_band_auto">تلقائي (5 GHz)</string>
+    <string name="autopilot_band_5g">5 GHz</string>
+    <string name="autopilot_band_2g">2.4 GHz</string>
+    <string name="autopilot_band_badge">الواي فاي: %1$s</string>
+    <string name="relay_paired_logs_title">تصدير سجلات الهاتفين</string>
+    <string name="relay_paired_logs_summary">يصدّر ملف سجلات باسم دور الهاتف (MAIN / SPARE) مع تقرير فحص الجاهزية للتشخيص السريع.</string>
+    <string name="relay_paired_logs_btn">تصدير سجلات هذا الهاتف</string>
 </resources>

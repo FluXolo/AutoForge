@@ -45,17 +45,33 @@ class DiagnosticLogger(private val context: Context, private val tag: String) {
         }
     }
 
-    /** Zips every log file in Rust and builds a share-sheet [Intent]. */
+    /** Zips every log file + a fresh Pre-Flight snapshot and builds a role-tagged share-sheet [Intent]. */
     fun shareAllLogsIntent(): Intent {
+        runCatching {
+            val snapshotFile = File(logDir(context), "preflight-summary.log")
+            snapshotFile.writeText(PreFlightChecker.formatReportText(context))
+        }
         val reportsDir = File(context.cacheDir, "reports").apply { mkdirs() }
         val zipPath = NativeBridge.diagZipAllLogs(logsPath, reportsDir.absolutePath)
             ?: return shareLatestIntent()
-        val zip = File(zipPath)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zip)
+        val rawZip = File(zipPath)
+        val roleTag = when (dev.caraalink.settings.AppSettings.deviceRole(context)) {
+            dev.caraalink.settings.AppSettings.DeviceRole.POCKET_PHONE -> "MAIN"
+            dev.caraalink.settings.AppSettings.DeviceRole.CAR_DONGLE -> "SPARE"
+            dev.caraalink.settings.AppSettings.DeviceRole.NORMAL -> "SINGLE"
+        }
+        val safeModel = android.os.Build.MODEL
+            .replace(Regex("[^A-Za-z0-9_-]"), "")
+            .take(16)
+            .ifBlank { "Android" }
+        val stamp = rawZip.name.removePrefix("AABridge-logs-").removeSuffix(".zip")
+        val taggedZip = File(reportsDir, "AutoForge-logs-$roleTag-$safeModel-$stamp.zip")
+        val finalZip = if (rawZip.renameTo(taggedZip)) taggedZip else rawZip
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", finalZip)
         return Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, zip.name)
+            putExtra(Intent.EXTRA_SUBJECT, finalZip.name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
