@@ -23,6 +23,12 @@ use crate::jni_util::{
 static RELAY_NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
 static RELAY_HOSTS: OnceLock<Mutex<HashMap<i64, Arc<RelayHost>>>> = OnceLock::new();
 static REVERSE_BRIDGES: OnceLock<Mutex<HashMap<i64, Arc<ReverseRelayBridge>>>> = OnceLock::new();
+static ACTIVE_REVERSE_CLIENT: OnceLock<Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>> =
+    OnceLock::new();
+
+fn active_reverse_client_slot() -> &'static Mutex<Option<Arc<std::sync::atomic::AtomicBool>>> {
+    ACTIVE_REVERSE_CLIENT.get_or_init(|| Mutex::new(None))
+}
 
 fn relay_registry() -> &'static Mutex<HashMap<i64, Arc<RelayHost>>> {
     RELAY_HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -472,6 +478,24 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_relayReverse
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_relayReverseClientStop<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    catch_or((), || {
+        if let Some(flag) = active_reverse_client_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            flag.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_relayReverseClientRunFd<
     'local,
 >(
@@ -492,6 +516,14 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_relayReverse
             }
             let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
             let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            {
+                let mut slot = active_reverse_client_slot()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(prev) = slot.replace(Arc::clone(&running)) {
+                    prev.store(false, Ordering::SeqCst);
+                }
+            }
             match run_reverse_client(stream, &pin_str, aa_port as u16, running, |line| {
                 log::info!("{line}");
             }) {

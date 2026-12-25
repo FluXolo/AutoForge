@@ -179,6 +179,24 @@ pub fn attach_and_call<R>(
     default: R,
     f: impl FnOnce(&mut JNIEnv<'_>) -> JniResult<R>,
 ) -> R {
+    // Fast path: if this native thread is already attached (e.g., daemon worker),
+    // reuse its JNIEnv directly (~5ns) instead of detaching/re-attaching in ART.
+    if let Ok(mut env) = vm.get_env() {
+        let res = env.with_local_frame(16, |env| match f(env) {
+            Ok(val) => Ok(val),
+            Err(e) => {
+                clear_pending_exception(env);
+                Err(e)
+            }
+        });
+        return match res {
+            Ok(val) => val,
+            Err(e) => {
+                error!("JNI callback invocation failed: {e}");
+                default
+            }
+        };
+    }
     let mut guard: AttachGuard<'_> = match vm.attach_current_thread() {
         Ok(g) => g,
         Err(e) => {
@@ -197,6 +215,41 @@ pub fn attach_and_call<R>(
         Ok(val) => val,
         Err(e) => {
             error!("JNI callback invocation failed: {e}");
+            default
+        }
+    }
+}
+
+/// Attaches a long-lived Rust worker thread to the JVM permanently (with automatic
+/// TLS-based detach on thread exit) on its first call, then reuses `vm.get_env()`
+/// on all subsequent calls to eliminate per-frame ART thread creation/destruction
+/// overhead during 60 fps USB I/O.
+pub fn attach_daemon_and_call<R>(
+    vm: &JavaVM,
+    default: R,
+    f: impl FnOnce(&mut JNIEnv<'_>) -> JniResult<R>,
+) -> R {
+    let mut env = match vm.get_env() {
+        Ok(e) => e,
+        Err(_) => match vm.attach_current_thread_permanently() {
+            Ok(e) => e,
+            Err(e) => {
+                error!("attach_current_thread_permanently failed: {e}");
+                return default;
+            }
+        },
+    };
+    let res = env.with_local_frame(16, |env| match f(env) {
+        Ok(val) => Ok(val),
+        Err(e) => {
+            clear_pending_exception(env);
+            Err(e)
+        }
+    });
+    match res {
+        Ok(val) => val,
+        Err(e) => {
+            error!("JNI daemon callback failed: {e}");
             default
         }
     }

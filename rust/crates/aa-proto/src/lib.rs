@@ -16,10 +16,11 @@ pub use identity::{AaIdentity, IdentityError};
 pub use night_mode::is_night;
 pub use protobuf::{ProtoError, ProtobufField, ProtobufWriter};
 pub use relay::{
-    client_handshake, discover_relay_host, format_host_reply, parse_host_reply, pin_digest,
-    pin_digest_hex, run_reverse_client, RelayError, RelayHost, RelayHostCallbacks, RelayHostInfo,
+    client_handshake, discover_relay_host, discover_relay_host_with_tcp_port, format_host_reply,
+    parse_host_reply, pin_digest, pin_digest_hex, run_reverse_client,
+    run_reverse_client_with_needs_aa, RelayError, RelayHost, RelayHostCallbacks, RelayHostInfo,
     ReverseBridgeCallbacks, ReverseRelayBridge, DISCOVER_REQ, HOST_PREFIX, RELAY_MAGIC,
-    RELAY_TCP_PORT, RELAY_UDP_PORT, REVERSE_MAGIC, REVERSE_RELAY_PORT,
+    RELAY_PROBE_MAGIC, RELAY_TCP_PORT, RELAY_UDP_PORT, REVERSE_MAGIC, REVERSE_RELAY_PORT,
 };
 pub use service_discovery::{
     AaResolution, AaServiceDiscovery, ResolveConfigInput, ServiceDiscoveryConfig,

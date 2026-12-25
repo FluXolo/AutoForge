@@ -19,6 +19,7 @@ pub const RELAY_TCP_PORT: u16 = 18527;
 pub const RELAY_UDP_PORT: u16 = 18528;
 pub const REVERSE_RELAY_PORT: u16 = 18529;
 pub const RELAY_MAGIC: &[u8; 8] = b"RAA_RLY1";
+pub const RELAY_PROBE_MAGIC: &[u8; 8] = b"RAA_PRB1";
 pub const REVERSE_MAGIC: &[u8; 8] = b"RAA_REV1";
 pub const DISCOVER_REQ: &[u8] = b"RAA_DISCOVER_V1";
 pub const HOST_PREFIX: &str = "RAA_HOST_V1";
@@ -26,6 +27,10 @@ pub const HOST_PREFIX: &str = "RAA_HOST_V1";
 const RESP_OK: &[u8; 4] = b"OK\0\0";
 const RESP_BAD_PIN: &[u8; 4] = b"BADP";
 const RESP_NO_AA: &[u8; 4] = b"NOAA";
+const REV_CMD_PING: &[u8; 4] = b"PING";
+const REV_CMD_PONG: &[u8; 4] = b"PONG";
+const REV_CMD_OPEN: &[u8; 4] = b"OPEN";
+const REV_RESP_RDY: &[u8; 4] = b"RDY\0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayHostInfo {
@@ -148,6 +153,7 @@ pub struct RelayHost {
     bound_tcp_port: AtomicU16,
     bound_udp_port: AtomicU16,
     active_clients: AtomicUsize,
+    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
     callbacks: Arc<dyn RelayHostCallbacks>,
 }
 
@@ -165,7 +171,7 @@ impl RelayHost {
         let actual_tcp = tcp_listener.local_addr()?.port();
 
         let udp_socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, udp_port)))?;
-        udp_socket.set_read_timeout(Some(Duration::from_millis(250)))?;
+        udp_socket.set_read_timeout(Some(Duration::from_millis(50)))?;
         let actual_udp = udp_socket.local_addr()?.port();
 
         let host = Arc::new(Self {
@@ -176,6 +182,7 @@ impl RelayHost {
             bound_tcp_port: AtomicU16::new(actual_tcp),
             bound_udp_port: AtomicU16::new(actual_udp),
             active_clients: AtomicUsize::new(0),
+            threads: std::sync::Mutex::new(Vec::new()),
             callbacks,
         });
 
@@ -183,21 +190,44 @@ impl RelayHost {
             "Pocket relay listening tcp=0.0.0.0:{actual_tcp} udp=0.0.0.0:{actual_udp}"
         ));
 
+        let mut handles = Vec::with_capacity(2);
         let udp_host = Arc::clone(&host);
-        let _ = std::thread::Builder::new()
+        if let Ok(h) = std::thread::Builder::new()
             .name("RelayHost-udp".to_string())
-            .spawn(move || udp_host.udp_loop(udp_socket));
+            .spawn(move || udp_host.udp_loop(udp_socket))
+        {
+            handles.push(h);
+        }
 
         let tcp_host = Arc::clone(&host);
-        let _ = std::thread::Builder::new()
+        if let Ok(h) = std::thread::Builder::new()
             .name("RelayHost-tcp".to_string())
-            .spawn(move || tcp_host.accept_loop(tcp_listener));
+            .spawn(move || tcp_host.accept_loop(tcp_listener))
+        {
+            handles.push(h);
+        }
 
+        *host.threads.lock().unwrap_or_else(|e| e.into_inner()) = handles;
         Ok(host)
     }
 
     pub fn stop(&self) {
         if self.running.swap(false, Ordering::SeqCst) {
+            let udp_port = self.bound_udp_port.load(Ordering::SeqCst);
+            if udp_port > 0 {
+                if let Ok(poke) = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))) {
+                    let _ =
+                        poke.send_to(b"STOP", SocketAddr::from((Ipv4Addr::LOCALHOST, udp_port)));
+                }
+            }
+            let handles =
+                std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+            let cur = std::thread::current().id();
+            for h in handles {
+                if h.thread().id() != cur {
+                    let _ = h.join();
+                }
+            }
             self.callbacks.log("Pocket relay stopped");
         }
     }
@@ -235,7 +265,9 @@ impl RelayHost {
                 Err(ref e)
                     if matches!(
                         e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
                     ) => {}
                 Err(e) => {
                     if self.running.load(Ordering::SeqCst) {
@@ -251,14 +283,20 @@ impl RelayHost {
         while self.running.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, addr)) => {
+                    let _ = stream.set_nonblocking(false);
                     let me = Arc::clone(self);
                     let peer = addr.ip().to_string();
                     let _ = std::thread::Builder::new()
                         .name("RelayHost-client".to_string())
                         .spawn(move || me.handle_client(stream, &peer));
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50));
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(e) => {
                     if self.running.load(Ordering::SeqCst) {
@@ -296,19 +334,33 @@ impl RelayHost {
         let _ = client.set_nodelay(true);
         let _ = client.set_read_timeout(Some(Duration::from_secs(4)));
 
-        let mut req = [0u8; 40];
-        if let Err(e) = client.read_exact(&mut req) {
+        let mut magic = [0u8; 8];
+        if let Err(e) = client.read_exact(&mut magic) {
             self.callbacks
                 .log(&format!("Relay handshake read failed from {peer}: {e}"));
             return;
         }
-        if &req[..8] != RELAY_MAGIC {
+        if &magic == RELAY_PROBE_MAGIC {
+            let reply = format_host_reply(
+                self.bound_tcp_port(),
+                self.callbacks.is_aa_server_running(),
+                &self.device_name,
+            );
+            let _ = client.write_all(&reply);
+            let _ = client.flush();
+            return;
+        }
+        if &magic != RELAY_MAGIC {
             self.callbacks.log(&format!("Relay bad magic from {peer}"));
             let _ = client.write_all(RESP_BAD_PIN);
             return;
         }
         let mut got = [0u8; 32];
-        got.copy_from_slice(&req[8..40]);
+        if let Err(e) = client.read_exact(&mut got) {
+            self.callbacks
+                .log(&format!("Relay digest read failed from {peer}: {e}"));
+            return;
+        }
         if !ct_eq(&self.expected_digest, &got) {
             self.callbacks
                 .log(&format!("Relay rejected wrong PIN from {peer}"));
@@ -414,29 +466,52 @@ pub fn discover_relay_host(
     udp_port: u16,
     timeout_ms: u64,
 ) -> Option<RelayHostInfo> {
+    discover_relay_host_with_tcp_port(gateway_hint, saved_ip, udp_port, RELAY_TCP_PORT, timeout_ms)
+}
+
+pub fn discover_relay_host_with_tcp_port(
+    gateway_hint: Option<&str>,
+    saved_ip: Option<&str>,
+    udp_port: u16,
+    tcp_fallback_port: u16,
+    timeout_ms: u64,
+) -> Option<RelayHostInfo> {
     let sock = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).ok()?;
     let _ = sock.set_broadcast(true);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(120)));
 
     let mut targets: Vec<SocketAddr> = Vec::new();
-    let mut push_ip = |ip: Ipv4Addr| {
+    let mut unicast_ips: Vec<Ipv4Addr> = Vec::new();
+    let mut push_ip = |ip: Ipv4Addr, is_unicast: bool| {
         let addr = SocketAddr::from((ip, udp_port));
         if !targets.contains(&addr) {
             targets.push(addr);
         }
+        if is_unicast && !ip.is_broadcast() && ip.octets()[3] != 255 && !unicast_ips.contains(&ip) {
+            unicast_ips.push(ip);
+        }
     };
 
-    if let Some(gw) = gateway_hint.and_then(|s| s.trim().parse::<Ipv4Addr>().ok()) {
-        push_ip(gw);
-        let oct = gw.octets();
-        push_ip(Ipv4Addr::new(oct[0], oct[1], oct[2], 255));
+    if let Some(hints) = gateway_hint {
+        for token in hints.split([',', ';', ' ']) {
+            if let Ok(ip) = token.trim().parse::<Ipv4Addr>() {
+                push_ip(ip, true);
+                let oct = ip.octets();
+                if oct[3] != 255 {
+                    push_ip(Ipv4Addr::new(oct[0], oct[1], oct[2], 255), false);
+                }
+            }
+        }
     }
     if let Some(saved) = saved_ip.and_then(|s| s.trim().parse::<Ipv4Addr>().ok()) {
-        push_ip(saved);
+        push_ip(saved, true);
     }
-    push_ip(Ipv4Addr::BROADCAST);
+    push_ip(Ipv4Addr::BROADCAST, false);
 
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(200));
+    let total_ms = timeout_ms.max(200);
+    let deadline = Instant::now() + Duration::from_millis(total_ms);
+    let tcp_fallback_at = Instant::now() + Duration::from_millis((total_ms / 2).min(900));
+    let mut tcp_probed = false;
     let mut next_probe = Instant::now();
     let mut buf = [0u8; 256];
 
@@ -445,15 +520,52 @@ pub fn discover_relay_host(
             for target in &targets {
                 let _ = sock.send_to(DISCOVER_REQ, *target);
             }
-            next_probe = Instant::now() + Duration::from_millis(400);
+            next_probe = Instant::now() + Duration::from_millis(350);
         }
-        if let Ok((n, src)) = sock.recv_from(&mut buf) {
-            if let Some(info) = parse_host_reply(&buf[..n], src.ip()) {
-                return Some(info);
+        match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                if let Some(info) = parse_host_reply(&buf[..n], src.ip()) {
+                    return Some(info);
+                }
+            }
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => {}
+        }
+        if !tcp_probed && tcp_fallback_port > 0 && Instant::now() >= tcp_fallback_at {
+            tcp_probed = true;
+            for &ip in &unicast_ips {
+                if let Some(info) = probe_relay_host_tcp(ip, tcp_fallback_port, 350) {
+                    return Some(info);
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
             }
         }
     }
     None
+}
+
+fn probe_relay_host_tcp(ip: Ipv4Addr, tcp_port: u16, timeout_ms: u64) -> Option<RelayHostInfo> {
+    let addr = SocketAddr::from((ip, tcp_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).ok()?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
+    stream.write_all(RELAY_PROBE_MAGIC).ok()?;
+    stream.flush().ok()?;
+    let mut buf = [0u8; 256];
+    let n = stream.read(&mut buf).ok()?;
+    if n == 0 {
+        return None;
+    }
+    parse_host_reply(&buf[..n], IpAddr::V4(ip))
 }
 
 // =====================================================================
@@ -483,6 +595,7 @@ pub struct ReverseRelayBridge {
     local_aa_port: u16,
     connected: AtomicBool,
     pending_tunnel: std::sync::Mutex<Option<PendingReverseTunnel>>,
+    threads: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
     callbacks: Arc<dyn ReverseBridgeCallbacks>,
 }
 
@@ -508,6 +621,7 @@ impl ReverseRelayBridge {
             local_aa_port: actual_local,
             connected: AtomicBool::new(false),
             pending_tunnel: std::sync::Mutex::new(None),
+            threads: std::sync::Mutex::new(Vec::new()),
             callbacks,
         });
 
@@ -515,16 +629,32 @@ impl ReverseRelayBridge {
             "Auto-Pilot reverse bridge listening ext=0.0.0.0:{actual_ext} local=127.0.0.1:{actual_local}"
         ));
 
+        let mut handles = Vec::with_capacity(3);
         let b_ext = Arc::clone(&bridge);
-        let _ = std::thread::Builder::new()
+        if let Ok(h) = std::thread::Builder::new()
             .name("ReverseBridge-ext".to_string())
-            .spawn(move || b_ext.external_accept_loop(ext_listener));
+            .spawn(move || b_ext.external_accept_loop(ext_listener))
+        {
+            handles.push(h);
+        }
 
         let b_loc = Arc::clone(&bridge);
-        let _ = std::thread::Builder::new()
+        if let Ok(h) = std::thread::Builder::new()
             .name("ReverseBridge-local".to_string())
-            .spawn(move || b_loc.local_accept_loop(local_listener));
+            .spawn(move || b_loc.local_accept_loop(local_listener))
+        {
+            handles.push(h);
+        }
 
+        let b_ka = Arc::clone(&bridge);
+        if let Ok(h) = std::thread::Builder::new()
+            .name("ReverseBridge-keepalive".to_string())
+            .spawn(move || b_ka.keepalive_loop())
+        {
+            handles.push(h);
+        }
+
+        *bridge.threads.lock().unwrap_or_else(|e| e.into_inner()) = handles;
         Ok(bridge)
     }
 
@@ -538,7 +668,65 @@ impl ReverseRelayBridge {
             {
                 let _ = old.stream.shutdown(Shutdown::Both);
             }
+            self.connected.store(false, Ordering::SeqCst);
+            let handles =
+                std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+            let cur = std::thread::current().id();
+            for h in handles {
+                if h.thread().id() != cur {
+                    let _ = h.join();
+                }
+            }
             self.callbacks.log("Auto-Pilot reverse bridge stopped");
+        }
+    }
+
+    fn keepalive_loop(&self) {
+        let mut ticks = 0u32;
+        while self.running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+            if !self.running.load(Ordering::SeqCst) {
+                break;
+            }
+            ticks += 1;
+            if !ticks.is_multiple_of(80) {
+                continue;
+            }
+            let mut dead_peer: Option<String> = None;
+            {
+                let mut guard = self
+                    .pending_tunnel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut tun) = *guard {
+                    let _ = tun
+                        .stream
+                        .set_read_timeout(Some(Duration::from_millis(1200)));
+                    let _ = tun
+                        .stream
+                        .set_write_timeout(Some(Duration::from_millis(1200)));
+                    let mut pong = [0u8; 4];
+                    let ok = tun.stream.write_all(REV_CMD_PING).is_ok()
+                        && tun.stream.flush().is_ok()
+                        && tun.stream.read_exact(&mut pong).is_ok()
+                        && &pong == REV_CMD_PONG;
+                    let _ = tun
+                        .stream
+                        .set_read_timeout(Some(Duration::from_millis(500)));
+                    if !ok {
+                        let old = guard.take().unwrap();
+                        let _ = old.stream.shutdown(Shutdown::Both);
+                        dead_peer = Some(old.peer);
+                    }
+                }
+            }
+            if let Some(peer) = dead_peer {
+                self.connected.store(false, Ordering::SeqCst);
+                self.callbacks.on_main_phone_disconnected(&peer);
+                self.callbacks.log(&format!(
+                    "ReverseBridge standby keepalive lost ({peer}) -- awaiting reconnect"
+                ));
+            }
         }
     }
 
@@ -562,14 +750,20 @@ impl ReverseRelayBridge {
         while self.running.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, addr)) => {
+                    let _ = stream.set_nonblocking(false);
                     let me = Arc::clone(self);
                     let peer = addr.ip().to_string();
                     let _ = std::thread::Builder::new()
                         .name("ReverseBridge-auth".to_string())
                         .spawn(move || me.handle_main_phone(stream, peer));
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50));
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(e) => {
                     if self.running.load(Ordering::SeqCst) {
@@ -643,22 +837,49 @@ impl ReverseRelayBridge {
         while self.running.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((aa_client, _)) => {
+                    let _ = aa_client.set_nonblocking(false);
                     let pending = self
                         .pending_tunnel
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .take();
-                    let Some(tunnel) = pending else {
+                    let Some(mut tunnel) = pending else {
                         let _ = aa_client.shutdown(Shutdown::Both);
                         continue;
                     };
                     let me = Arc::clone(self);
                     let _ = std::thread::Builder::new()
                         .name("ReverseBridge-pump".to_string())
-                        .spawn(move || me.pump_pair(aa_client, tunnel));
+                        .spawn(move || {
+                            let _ = tunnel.stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let _ = tunnel
+                                .stream
+                                .set_write_timeout(Some(Duration::from_secs(4)));
+                            let mut rdy = [0u8; 4];
+                            let ok = tunnel.stream.write_all(REV_CMD_OPEN).is_ok()
+                                && tunnel.stream.flush().is_ok()
+                                && tunnel.stream.read_exact(&mut rdy).is_ok()
+                                && &rdy == REV_RESP_RDY;
+                            if !ok {
+                                me.callbacks.log(&format!(
+                                    "ReverseBridge OPEN failed ({}) reply={:?}",
+                                    tunnel.peer, rdy
+                                ));
+                                let _ = aa_client.shutdown(Shutdown::Both);
+                                let _ = tunnel.stream.shutdown(Shutdown::Both);
+                                me.finish_peer(&tunnel.peer);
+                                return;
+                            }
+                            me.pump_pair(aa_client, tunnel);
+                        });
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50));
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
                 }
                 Err(e) => {
                     if self.running.load(Ordering::SeqCst) {
@@ -698,17 +919,20 @@ impl ReverseRelayBridge {
             .name("ReverseBridge-up".to_string())
             .spawn(move || {
                 pump_stream_until(&mut tun_r, &mut aa_w, &done_up, &stop_up);
+                let _ = aa_w.shutdown(Shutdown::Write);
                 done_up.store(true, Ordering::SeqCst);
-                let _ = aa_w.shutdown(Shutdown::Both);
-                let _ = tun_r.shutdown(Shutdown::Both);
             });
 
         while self.running.load(Ordering::SeqCst) && !done.load(Ordering::SeqCst) {
             let mut buf = [0u8; 32 * 1024];
             match aa_local.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    let _ = tunnel.stream.shutdown(Shutdown::Write);
+                    break;
+                }
                 Ok(n) => {
                     if tunnel.stream.write_all(&buf[..n]).is_err() {
+                        done.store(true, Ordering::SeqCst);
                         break;
                     }
                 }
@@ -719,16 +943,25 @@ impl ReverseRelayBridge {
                             | io::ErrorKind::TimedOut
                             | io::ErrorKind::Interrupted
                     ) => {}
-                Err(_) => break,
+                Err(_) => {
+                    done.store(true, Ordering::SeqCst);
+                    break;
+                }
             }
+        }
+        if !self.running.load(Ordering::SeqCst) {
+            stop_flag.store(true, Ordering::SeqCst);
+            done.store(true, Ordering::SeqCst);
+            let _ = aa_local.shutdown(Shutdown::Both);
+            let _ = tunnel.stream.shutdown(Shutdown::Both);
+        }
+        if let Ok(h) = up {
+            let _ = h.join();
         }
         stop_flag.store(true, Ordering::SeqCst);
         done.store(true, Ordering::SeqCst);
         let _ = aa_local.shutdown(Shutdown::Both);
         let _ = tunnel.stream.shutdown(Shutdown::Both);
-        if let Ok(h) = up {
-            let _ = h.join();
-        }
         self.finish_peer(&peer);
     }
 
@@ -776,13 +1009,24 @@ fn pump_stream_until(
 
 /// Runs on the **Main Phone (Pocket Phone)**.
 /// Sends `RAA_REV1 + pin_digest(pin)` over the pre-connected Wi-Fi-bound `stream`,
-/// connects to local Android Auto head unit server `127.0.0.1:aa_target_port`, and
-/// pumps full-duplex bytes until disconnected or `running` becomes `false`.
+/// answers `PING`/`PONG` keepalives while standby, and lazily opens `127.0.0.1:aa_target_port`
+/// the exact instant the Spare Phone sends `OPEN` (preventing AA idle timeouts).
 pub fn run_reverse_client(
+    stream: TcpStream,
+    pin: &str,
+    aa_target_port: u16,
+    running: Arc<AtomicBool>,
+    log: impl Fn(&str),
+) -> Result<(), RelayError> {
+    run_reverse_client_with_needs_aa(stream, pin, aa_target_port, running, || {}, log)
+}
+
+pub fn run_reverse_client_with_needs_aa(
     mut stream: TcpStream,
     pin: &str,
     aa_target_port: u16,
     running: Arc<AtomicBool>,
+    on_needs_aa: impl Fn(),
     log: impl Fn(&str),
 ) -> Result<(), RelayError> {
     let _ = stream.set_nodelay(true);
@@ -807,12 +1051,77 @@ pub fn run_reverse_client(
         )));
     }
 
+    log("Auto-Pilot reverse tunnel authenticated -- standing by for car AA open");
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let mut cmd = [0u8; 4];
+    let mut cmd_filled = 0usize;
+    let mut opened = false;
+    while running.load(Ordering::SeqCst) {
+        match stream.read(&mut cmd[cmd_filled..]) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                cmd_filled += n;
+                if cmd_filled < 4 {
+                    continue;
+                }
+                cmd_filled = 0;
+                if &cmd == REV_CMD_PING {
+                    stream.write_all(REV_CMD_PONG)?;
+                    stream.flush()?;
+                } else if &cmd == REV_CMD_OPEN {
+                    opened = true;
+                    break;
+                } else {
+                    return Err(RelayError::Protocol(format!(
+                        "unexpected reverse command {:?}",
+                        cmd
+                    )));
+                }
+            }
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(RelayError::Io(e)),
+        }
+    }
+    if !opened || !running.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+
     let aa_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, aa_target_port));
-    let mut aa = TcpStream::connect_timeout(&aa_addr, Duration::from_secs(3))
-        .map_err(|_| RelayError::NoAaServer)?;
+    let mut aa_opt: Option<TcpStream> = None;
+    let mut notified = false;
+    for attempt in 0..8 {
+        if !running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Ok(s) = TcpStream::connect_timeout(&aa_addr, Duration::from_millis(800)) {
+            aa_opt = Some(s);
+            break;
+        }
+        if !notified {
+            notified = true;
+            on_needs_aa();
+        }
+        if attempt < 7 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+    let Some(mut aa) = aa_opt else {
+        let _ = stream.write_all(RESP_NO_AA);
+        let _ = stream.flush();
+        return Err(RelayError::NoAaServer);
+    };
+
     let _ = aa.set_nodelay(true);
     let _ = aa.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    stream.write_all(REV_RESP_RDY)?;
+    stream.flush()?;
 
     log("Auto-Pilot reverse tunnel connected to local AA server");
 
@@ -825,18 +1134,23 @@ pub fn run_reverse_client(
         .name("ReverseClient-aa-to-dongle".to_string())
         .spawn(move || {
             pump_stream(&mut aa_r, &mut stream_w, &run_down, &done_down);
+            let _ = stream_w.shutdown(Shutdown::Write);
             done_down.store(true, Ordering::SeqCst);
-            let _ = stream_w.shutdown(Shutdown::Both);
-            let _ = aa_r.shutdown(Shutdown::Both);
         });
 
     pump_stream(&mut stream, &mut aa, &running, &done);
-    done.store(true, Ordering::SeqCst);
-    let _ = stream.shutdown(Shutdown::Both);
-    let _ = aa.shutdown(Shutdown::Both);
+    let _ = aa.shutdown(Shutdown::Write);
+    if !running.load(Ordering::SeqCst) {
+        done.store(true, Ordering::SeqCst);
+        let _ = stream.shutdown(Shutdown::Both);
+        let _ = aa.shutdown(Shutdown::Both);
+    }
     if let Ok(h) = down {
         let _ = h.join();
     }
+    done.store(true, Ordering::SeqCst);
+    let _ = stream.shutdown(Shutdown::Both);
+    let _ = aa.shutdown(Shutdown::Both);
     Ok(())
 }
 
@@ -1073,5 +1387,169 @@ mod tests {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_eq!(hex, pin_digest_hex(" 1234 "));
         assert_ne!(hex, pin_digest_hex("5678"));
+    }
+
+    #[test]
+    fn stress_relay_host_rapid_restart_25x_same_ports() {
+        // Reserve two free ports once, then restart RelayHost 25x with 0ms sleep.
+        let tmp_tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tmp_tcp.local_addr().unwrap().port();
+        let tmp_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = tmp_udp.local_addr().unwrap().port();
+        drop(tmp_tcp);
+        drop(tmp_udp);
+
+        for i in 0..25 {
+            let cb = Arc::new(FakeRelayCallbacks::default());
+            let host = RelayHost::start("4821", format!("Main-{i}"), tcp_port, udp_port, 5277, cb)
+                .unwrap_or_else(|e| panic!("restart #{i} failed (EADDRINUSE regression): {e}"));
+            host.stop();
+        }
+    }
+
+    #[test]
+    fn stress_reverse_bridge_rapid_restart_25x_same_port() {
+        let tmp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tmp.local_addr().unwrap().port();
+        drop(tmp);
+
+        for i in 0..25 {
+            let cb = Arc::new(FakeReverseCallbacks::default());
+            let bridge = ReverseRelayBridge::start("2468", port, cb)
+                .unwrap_or_else(|e| panic!("reverse restart #{i} failed: {e}"));
+            bridge.stop();
+        }
+    }
+
+    #[test]
+    fn discover_relay_host_falls_back_to_tcp_when_udp_blocked() {
+        let cb = Arc::new(FakeRelayCallbacks::default());
+        cb.aa_running.store(true, Ordering::SeqCst);
+        let host = RelayHost::start("7777", "Samsung-Main", 0, 0, 5277, cb).unwrap();
+
+        // Point UDP at an unused port (simulating a hotspot firewall dropping UDP),
+        // while TCP fallback points at the real RelayHost TCP port.
+        let dead_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let blocked_udp_port = dead_udp.local_addr().unwrap().port();
+
+        let info = discover_relay_host_with_tcp_port(
+            Some("127.0.0.1"),
+            None,
+            blocked_udp_port,
+            host.bound_tcp_port(),
+            1_200,
+        )
+        .expect("TCP RAA_PRB1 fallback must discover host even when UDP is blocked");
+        assert_eq!(info.port, host.bound_tcp_port());
+        assert!(info.aa_ready);
+        assert_eq!(info.name, "Samsung-Main");
+        drop(dead_udp);
+        host.stop();
+    }
+
+    #[test]
+    fn stress_reverse_bridge_lazy_open_and_multi_session_throughput() {
+        let aa_connects = Arc::new(AtomicUsize::new(0));
+        let aa_connects_srv = Arc::clone(&aa_connects);
+        let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let aa_port = echo_listener.local_addr().unwrap().port();
+        let srv_stop = Arc::new(AtomicBool::new(false));
+        let srv_stop_c = Arc::clone(&srv_stop);
+        echo_listener.set_nonblocking(true).unwrap();
+        let srv = std::thread::spawn(move || {
+            while !srv_stop_c.load(Ordering::SeqCst) {
+                match echo_listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        aa_connects_srv.fetch_add(1, Ordering::SeqCst);
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                        let mut buf = [0u8; 32 * 1024];
+                        loop {
+                            match s.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    if s.write_all(&buf[..n]).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cb = Arc::new(FakeReverseCallbacks::default());
+        let bridge = ReverseRelayBridge::start("9191", 0, Arc::clone(&cb) as _).unwrap();
+        let ext_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, bridge.external_port()));
+
+        // Run 3 sequential sessions through the same bridge, pumping 128 KiB each.
+        for session_idx in 0..3u8 {
+            let sock = TcpStream::connect(ext_addr).unwrap();
+            let running = Arc::new(AtomicBool::new(true));
+            let run_c = Arc::clone(&running);
+            let client_t = std::thread::spawn(move || {
+                run_reverse_client(sock, "9191", aa_port, run_c, |_| {})
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !bridge.is_connected() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(bridge.is_connected());
+
+            // Verify lazy AA connect: Main Phone MUST NOT touch AA server while standing by!
+            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(
+                aa_connects.load(Ordering::SeqCst),
+                session_idx as usize,
+                "AA server must stay untouched during idle standby"
+            );
+
+            // Now Spare Phone's CarSession opens AA -> triggers OPEN -> connects lazily -> pumps 128 KiB.
+            let mut local_aa = TcpStream::connect(SocketAddr::from((
+                Ipv4Addr::LOCALHOST,
+                bridge.local_aa_port(),
+            )))
+            .unwrap();
+            local_aa
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+
+            let payload: Vec<u8> = (0..131_072usize)
+                .map(|i| ((i.wrapping_mul(31) + session_idx as usize) & 0xff) as u8)
+                .collect();
+            let mut w_stream = local_aa.try_clone().unwrap();
+            let payload_send = payload.clone();
+            let writer = std::thread::spawn(move || {
+                w_stream.write_all(&payload_send).unwrap();
+                w_stream.flush().unwrap();
+                let _ = w_stream.shutdown(Shutdown::Write);
+            });
+
+            let mut received = vec![0u8; payload.len()];
+            local_aa.read_exact(&mut received).unwrap();
+            writer.join().unwrap();
+            assert_eq!(
+                received, payload,
+                "byte corruption in session {session_idx}"
+            );
+
+            drop(local_aa);
+            let res = client_t.join().unwrap();
+            assert!(res.is_ok(), "client session {session_idx} failed: {res:?}");
+            assert_eq!(
+                aa_connects.load(Ordering::SeqCst),
+                (session_idx + 1) as usize
+            );
+        }
+
+        srv_stop.store(true, Ordering::SeqCst);
+        let _ = srv.join();
+        bridge.stop();
     }
 }

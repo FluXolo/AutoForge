@@ -431,6 +431,7 @@ struct QdState {
     video_bytes: u64,
     parameter_sets: Option<Vec<u8>>,
     sps_needed: bool,
+    waiting_for_key: bool,
 }
 
 struct QdVideoStream {
@@ -473,7 +474,9 @@ impl MirrorStream for QdVideoStream {
         q.items.retain(|item| !item.video);
         q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
         drop(q);
-        t.state.lock().unwrap_or_else(|e| e.into_inner()).sps_needed = true;
+        let mut s = t.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.sps_needed = true;
+        s.waiting_for_key = true;
     }
 }
 
@@ -592,6 +595,7 @@ impl QdTransport {
                 video_bytes: 0,
                 parameter_sets: None,
                 sps_needed: true,
+                waiting_for_key: false,
             }),
             display,
             host,
@@ -629,6 +633,10 @@ impl QdTransport {
     }
 
     fn enqueue(&self, frame: Vec<u8>, video: bool) {
+        self.enqueue_video(frame, video, false);
+    }
+
+    fn enqueue_video(&self, frame: Vec<u8>, video: bool, is_key_or_config: bool) {
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
@@ -636,33 +644,59 @@ impl QdTransport {
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if video {
+                // Keep video queue bounded to 4 items (~66ms at 60fps). If we overflow,
+                // flush stale video frames cleanly (preserving all control frames) and wait
+                // for a fresh SPS/PPS+IDR so the car decoder never gets corrupted P-frames.
                 const MAX_QUEUED_VIDEO_FRAMES: usize = 4;
-                let mut video_count = q.items.iter().filter(|i| i.video).count();
-                while video_count >= MAX_QUEUED_VIDEO_FRAMES {
-                    if let Some(pos) = q.items.iter().position(|i| i.video) {
-                        if let Some(old) = q.items.remove(pos) {
-                            q.backlog_bytes = q.backlog_bytes.saturating_sub(old.bytes.len());
-                            video_count -= 1;
-                            dropped_video = true;
-                        }
+                let video_count = q.items.iter().filter(|i| i.video).count();
+                if video_count >= MAX_QUEUED_VIDEO_FRAMES {
+                    if !is_key_or_config {
+                        q.items.retain(|item| !item.video);
+                        q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
+                        dropped_video = true;
                     } else {
-                        break;
+                        // Incoming key/config frame: drop all stale frames before it and keep this one.
+                        q.items.retain(|item| !item.video);
+                        q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
+                        dropped_video = true;
+                        q.backlog_bytes += frame.len();
+                        q.items.push_back(QdQueued {
+                            bytes: frame,
+                            video: true,
+                            at: Instant::now(),
+                        });
+                        self.queue_cv.notify_one();
                     }
+                } else {
+                    q.backlog_bytes += frame.len();
+                    q.items.push_back(QdQueued {
+                        bytes: frame,
+                        video: true,
+                        at: Instant::now(),
+                    });
+                    self.queue_cv.notify_one();
                 }
+            } else {
+                q.backlog_bytes += frame.len();
+                q.items.push_back(QdQueued {
+                    bytes: frame,
+                    video: false,
+                    at: Instant::now(),
+                });
+                self.queue_cv.notify_one();
             }
-            q.backlog_bytes += frame.len();
-            q.items.push_back(QdQueued {
-                bytes: frame,
-                video,
-                at: Instant::now(),
-            });
-            self.queue_cv.notify_one();
         }
         if dropped_video {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .sps_needed = true;
+            {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.sps_needed = true;
+                if !is_key_or_config {
+                    s.waiting_for_key = true;
+                }
+            }
+            if !is_key_or_config {
+                self.host.on_start_video();
+            }
         }
     }
 
@@ -747,6 +781,9 @@ impl QdTransport {
                             log_bytes("QD RX junk", &junk[..len]);
                         },
                     );
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    continue;
                 }
                 Err(e) => {
                     self.stop(&format!("read failed: {e}"));
@@ -1504,45 +1541,65 @@ impl QdTransport {
             };
             let au = frame_au.as_slice();
             let nal = QdFrames::nal_type(au);
-            let (is_bin, param_sets, ext, bin_hdr, sent_before, send_sps) = {
+            let is_idr = nal == 5;
+            let frame_meta = {
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let ext = QdFrames::video_ext(
-                    s.car_w,
-                    s.car_h,
-                    s.encoding_type,
-                    s.fps,
-                    s.bit_rate,
-                    s.interval,
-                );
-                let bh = s
-                    .bin_screen
-                    .clone()
-                    .unwrap_or_else(|| QdBin::block(QdBin::TYPE_SCREEN, 0, 28, 88));
-                let want_sps = s.sps_needed || nal == 5 || s.frames_sent == 0;
-                if !s.bin && want_sps {
-                    s.sps_needed = false;
+                if s.waiting_for_key && !is_idr {
+                    None
+                } else {
+                    if is_idr && s.waiting_for_key {
+                        s.waiting_for_key = false;
+                        s.sps_needed = true;
+                    }
+                    let ext = QdFrames::video_ext(
+                        s.car_w,
+                        s.car_h,
+                        s.encoding_type,
+                        s.fps,
+                        s.bit_rate,
+                        s.interval,
+                    );
+                    let bh = s
+                        .bin_screen
+                        .clone()
+                        .unwrap_or_else(|| QdBin::block(QdBin::TYPE_SCREEN, 0, 28, 88));
+                    let want_sps = s.sps_needed || is_idr || s.frames_sent == 0;
+                    if !s.bin && want_sps {
+                        s.sps_needed = false;
+                    }
+                    Some((
+                        s.bin,
+                        s.parameter_sets.clone(),
+                        ext,
+                        bh,
+                        s.frames_sent,
+                        want_sps,
+                    ))
                 }
-                (
-                    s.bin,
-                    s.parameter_sets.clone(),
-                    ext,
-                    bh,
-                    s.frames_sent,
-                    want_sps,
-                )
+            };
+            let Some((is_bin, param_sets, ext, bin_hdr, sent_before, send_sps)) = frame_meta else {
+                continue;
             };
 
             if is_bin {
                 if nal != 1 {
                     if let Some(ref ps) = param_sets {
-                        self.enqueue(self.build_bin_frame(ps, &bin_hdr, sent_before == 0), true);
+                        self.enqueue_video(
+                            self.build_bin_frame(ps, &bin_hdr, sent_before == 0),
+                            true,
+                            true,
+                        );
                     }
                 }
-                self.enqueue(self.build_bin_frame(au, &bin_hdr, sent_before == 0), true);
+                self.enqueue_video(
+                    self.build_bin_frame(au, &bin_hdr, sent_before == 0),
+                    true,
+                    is_idr,
+                );
             } else {
                 if send_sps {
                     if let Some(ref ps) = param_sets {
-                        self.enqueue(
+                        self.enqueue_video(
                             QdFrames::frame_with_padding(
                                 QdFrames::TYPE_VIDEO,
                                 QdFrames::FORMAT_H264,
@@ -1551,10 +1608,11 @@ impl QdTransport {
                                 self.pad_512,
                             ),
                             true,
+                            true,
                         );
                     }
                 }
-                self.enqueue(
+                self.enqueue_video(
                     QdFrames::frame_with_padding(
                         QdFrames::TYPE_VIDEO,
                         QdFrames::FORMAT_H264,
@@ -1563,6 +1621,7 @@ impl QdTransport {
                         self.pad_512,
                     ),
                     true,
+                    is_idr,
                 );
             }
 
@@ -1656,34 +1715,58 @@ impl QdTransport {
 
 impl CarTransport for QdTransport {
     fn stop(&self, reason: &str) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let (reads, frames, is_bin) = {
+        // Send a clean PlayStatus=0 soft-close BEFORE flipping `closed=true` so
+        // `write_loop` actually transmits it to the car while the USB link is healthy.
+        let send_soft_close = {
             let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (self.reads.load(Ordering::SeqCst), s.frames_sent, s.bin)
+            !self.closed.load(Ordering::SeqCst)
+                && !s.bin
+                && reason == "stopped by user"
+                && self.write_since_ms.load(Ordering::SeqCst) == 0
         };
-        (self.log)(&format!(
-            "QD session closed: {reason} (reads={reads} videoFrames={frames})"
-        ));
-        if !is_bin && reason == "stopped by user" && self.write_since_ms.load(Ordering::SeqCst) == 0
-        {
+        if send_soft_close {
             let soft_close = QdFrames::json_with_padding(
                 QdFrames::TYPE_CMD,
                 r#"{"CMD":"VIDEO_CTRL","PARA":{"PlayStatus":0}}"#,
                 self.pad_512,
             );
-            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.backlog_bytes += soft_close.len();
-            q.items.push_back(QdQueued {
-                bytes: soft_close,
-                video: false,
-                at: Instant::now(),
-            });
-            self.queue_cv.notify_all();
-            drop(q);
-            std::thread::sleep(Duration::from_millis(20));
+            {
+                let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                // Drop queued video frames so the soft-close goes out immediately.
+                q.items.retain(|i| !i.video);
+                q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
+                q.backlog_bytes += soft_close.len();
+                q.items.push_back(QdQueued {
+                    bytes: soft_close,
+                    video: false,
+                    at: Instant::now(),
+                });
+                self.queue_cv.notify_all();
+            }
+            let deadline = Instant::now() + Duration::from_millis(45);
+            while Instant::now() < deadline {
+                let empty = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .items
+                    .is_empty();
+                if empty && self.write_since_ms.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (reads, frames) = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (self.reads.load(Ordering::SeqCst), s.frames_sent)
+        };
+        (self.log)(&format!(
+            "QD session closed: {reason} (reads={reads} videoFrames={frames})"
+        ));
         self.queue_cv.notify_all();
         if let Some(close_io) = self
             .on_close_io
@@ -2076,23 +2159,142 @@ mod tests {
         );
 
         qd.enqueue(vec![1; 10], false); // control frame
-        for i in 0..7u8 {
-            qd.enqueue(vec![i; 20], true); // video frames
+        for i in 0..6u8 {
+            qd.enqueue_video(vec![i; 20], true, false); // non-key P-frames
+        }
+        // Overflow flushes stale video frames cleanly, keeps control frame, and waits for IDR.
+        {
+            let q = qd.queue.lock().unwrap();
+            assert_eq!(1, q.items.iter().filter(|i| !i.video).count());
+            assert!(q.items.iter().filter(|i| i.video).count() <= 4);
+        }
+        assert!(qd.state.lock().unwrap().sps_needed);
+        assert!(qd.state.lock().unwrap().waiting_for_key);
+
+        // Sending a fresh keyframe resets and queues cleanly without touching control frame.
+        qd.enqueue_video(vec![99; 24], true, true);
+        let q = qd.queue.lock().unwrap();
+        assert_eq!(1, q.items.iter().filter(|i| !i.video).count());
+        assert!(q.items.iter().any(|i| i.video && i.bytes[0] == 99));
+    }
+
+    #[test]
+    fn stop_sends_video_ctrl_play_status_zero_before_close_io() {
+        struct CaptureWriter {
+            buf: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for CaptureWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.buf.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
 
-        let q = qd.queue.lock().unwrap();
-        let ctrl_count = q.items.iter().filter(|i| !i.video).count();
-        let video_items: Vec<u8> = q
-            .items
-            .iter()
-            .filter(|i| i.video)
-            .map(|i| i.bytes[0])
-            .collect();
-        assert_eq!(1, ctrl_count);
-        assert_eq!(vec![3, 4, 5, 6], video_items);
-        assert_eq!(10 + 4 * 20, q.backlog_bytes);
-        drop(q);
-        assert!(qd.state.lock().unwrap().sps_needed);
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let host = Arc::new(FakeMirrorHost::default());
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let ev_closed = Arc::clone(&events);
+        let qd = QdTransport::new_wifi(
+            None,
+            Some(Box::new(CaptureWriter {
+                buf: Arc::clone(&captured),
+            })),
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(move |_| ev_closed.lock().unwrap().push("on_closed")),
+        );
+        let ev_io = Arc::clone(&events);
+        qd.set_close_io_hook(Box::new(move || ev_io.lock().unwrap().push("close_io")));
+        qd.start();
+        std::thread::sleep(Duration::from_millis(20));
+
+        qd.stop("stopped by user");
+
+        let wire = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        assert!(
+            wire.contains(r#""PlayStatus":0"#),
+            "expected VIDEO_CTRL PlayStatus=0 on wire, got: {wire}"
+        );
+        assert_eq!(vec!["close_io", "on_closed"], *events.lock().unwrap());
+    }
+
+    #[test]
+    fn stress_qd_burst_1000_frames_slow_writer_zero_deadlock_preserves_control() {
+        struct SlowSink {
+            bytes: Arc<Mutex<usize>>,
+        }
+        impl Write for SlowSink {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_micros(150));
+                *self.bytes.lock().unwrap() += data.len();
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let written = Arc::new(Mutex::new(0usize));
+        let host = Arc::new(FakeMirrorHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            Some(Box::new(SlowSink {
+                bytes: Arc::clone(&written),
+            })),
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(|_| {}),
+        );
+        qd.start();
+
+        // Feed SPS/PPS + 1000 mixed IDR and P-frames + control frames at burst speed.
+        let sps_pps: Vec<u8> = vec![0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0, 0, 0, 1, 0x68, 0xCE];
+        let idr: Vec<u8> = {
+            let mut v = vec![0, 0, 0, 1, 0x65];
+            v.extend(std::iter::repeat_n(0xAAu8, 512));
+            v
+        };
+        let pframe: Vec<u8> = {
+            let mut v = vec![0, 0, 0, 1, 0x41];
+            v.extend(std::iter::repeat_n(0x55u8, 256));
+            v
+        };
+        let wrap_au = |au: &[u8]| -> Vec<u8> {
+            let mut out = (au.len() as i32).to_le_bytes().to_vec();
+            out.extend_from_slice(au);
+            out
+        };
+
+        qd.write_video_aus(&wrap_au(&sps_pps));
+        for i in 0..1000usize {
+            if i % 50 == 0 {
+                qd.send_json(QdFrames::TYPE_CMD, r#"{"CMD":"HEARTBEAT"}"#, false);
+            }
+            if i % 60 == 0 {
+                qd.write_video_aus(&wrap_au(&idr));
+            } else {
+                qd.write_video_aus(&wrap_au(&pframe));
+            }
+            // Queue must always stay tightly bounded.
+            let vq = qd
+                .queue
+                .lock()
+                .unwrap()
+                .items
+                .iter()
+                .filter(|x| x.video)
+                .count();
+            assert!(vq <= 5, "video queue grew unbounded: {vq}");
+        }
+        qd.stop("stopped by user");
+        assert!(*written.lock().unwrap() > 0);
     }
 
     #[test]

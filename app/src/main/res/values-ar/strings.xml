@@ -235,7 +235,7 @@
     <string name="tile_qs_aa_server">خادم AA</string>
     <string name="tile_qs_working">جارٍ التنفيذ…</string>
 
-    <string name="easter_wordmark_toast">مبني بلغة Rust · AutoForge v3.0.0</string>
+    <string name="easter_wordmark_toast">مبني بلغة Rust · AutoForge v3.1.0</string>
     <string name="easter_countdown">تبقّت %1$d ضغطات لفتح أسرار المحرك…</string>
     <string name="easter_origins_title">أصول AutoForge</string>
     <string name="easter_origins_body">من تطوير Fluxolo بنواة Rust كاملة — تقديرًا للمطورين الذين ألهموا الفكرة:\n\n• JObersi10 — مبتكر CarAALink، أول من أثبت إمكانية تشغيل Android Auto عبر شاشات ربط الهاتف.\n• علي مورجان (alimorgaan) — من أوائل من طوروا واختبروا نسخ المجتمع.\n• إياد (Trabiz0) — مطور AA-Bridge الذي طوّر تجربة الجسر على أندرويد.\n\nبدون إعلانات. بدون مدفوعات. بدون تتبع. كود مفتوح المصدر لكل سائق.</string>
@@ -247,6 +247,8 @@
     <string name="home_server_btn_stop">إيقاف</string>
     <string name="home_force_reset_link">إعادة تعيين اتصال السيارة</string>
     <string name="home_force_reset_done">تمت إعادة التعيين — افصل الكابل وأعد توصيله عند الحاجة</string>
+    <string name="home_connect_usb">اتصال بالسيارة (USB)</string>
+    <string name="home_usb_not_detected">لم يتم اكتشاف كابل السيارة بعد — وصّل كابل USB وافتح QDLink / CarbitLink على شاشة السيارة</string>
 
     <string name="settings_cat_connection">الاتصال واللاسلكي</string>
     <string name="settings_cat_aa">Android Auto والقيادة</string>
@@ -267,8 +269,15 @@
     <string name="autopilot_toggle_title">التبديل اللاسلكي التلقائي (Auto-Pilot)</string>
     <string name="autopilot_toggle_summary">يربط الهاتف الرئيسي والاحتياطي تلقائيًا عبر البلوتوث وواي فاي محلي مع إبقاء بيانات 4G/5G تعمل</string>
     <string name="autopilot_pick_main_bt_title">اختر الهاتف الرئيسي المقترن</string>
+    <string name="autopilot_main_bt_title">الهاتف الرئيسي المقترن (بلوتوث)</string>
     <string name="autopilot_main_bt_label">بلوتوث الهاتف الرئيسي: %1$s</string>
     <string name="autopilot_main_bt_none">غير محدد — اضغط لاختيار هاتفك الرئيسي</string>
+    <string name="autopilot_start_now">تشغيل Auto-Pilot الآن</string>
+    <string name="autopilot_stop_now">إيقاف Auto-Pilot</string>
+    <string name="relay_host_ips">عنوان IP للهاتف الرئيسي: %1$s</string>
+    <string name="relay_manual_ip_label">عنوان IP للهاتف الرئيسي (اختياري)</string>
+    <string name="relay_manual_ip_auto">اكتشاف تلقائي عبر نقطة الاتصال</string>
+    <string name="relay_manual_ip_body">اتركه فارغًا للاكتشاف التلقائي، أو أدخل عنوان IP الظاهر على هاتفك الرئيسي (مثل 192.168.43.1).</string>
     <string name="autopilot_kiosk_title">تخفيض سطوع الهاتف الاحتياطي</string>
     <string name="autopilot_kiosk_summary">يخفض إضاءة الشاشة أثناء البث لتقليل حرارة الهاتف داخل السيارة</string>
     <string name="autopilot_routines_btn">دليل أوضاع وروتينات سامسونج</string>

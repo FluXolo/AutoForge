@@ -15,8 +15,8 @@ use log::error;
 use serde::{Deserialize, Serialize};
 
 use crate::jni_util::{
-    attach_and_call, catch_or, floats_to_jfloatarray, ints_to_jintarray, jbytes_to_vec,
-    jstr_to_string_or_empty, longs_to_jlongarray, make_jstring_arg, to_jboolean,
+    attach_and_call, attach_daemon_and_call, catch_or, floats_to_jfloatarray, ints_to_jintarray,
+    jbytes_to_vec, jstr_to_string_or_empty, longs_to_jlongarray, make_jstring_arg, to_jboolean,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,7 +471,7 @@ impl std::io::Read for JniUsbReader {
             return Ok(0);
         };
         let max_len = buf.len().min(64 * 1024) as i32;
-        let result: Option<Vec<u8>> = attach_and_call(&self.0.vm, None, |env| {
+        let result: Option<Vec<u8>> = attach_daemon_and_call(&self.0.vm, None, |env| {
             let obj = env
                 .call_method(b.as_obj(), "read", "(I)[B", &[JValue::Int(max_len)])?
                 .l()?;
@@ -502,7 +502,7 @@ impl std::io::Write for JniUsbWriter {
                 "usb io closed",
             ));
         };
-        let ok = attach_and_call(&self.0.vm, false, |env| {
+        let ok = attach_daemon_and_call(&self.0.vm, false, |env| {
             let arr = JObject::from(env.byte_array_from_slice(buf)?);
             let v = env
                 .call_method(b.as_obj(), "write", "([B)Z", &[JValue::Object(&arr)])?

@@ -192,6 +192,18 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                             else -> stringResource(R.string.relay_status_idle)
                         }
                         Text(statusText, color = if (relayState.clientConnected) Dash.Emerald else Dash.Muted, style = MaterialTheme.typography.bodyMedium)
+                        val localIps = remember(relayState.hostRunning, relayState.autoPilotActive) {
+                            RelayManager.localLanIps()
+                        }
+                        if (localIps.isNotEmpty() && (relayState.hostRunning || relayState.autoPilotActive)) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.relay_host_ips, localIps.joinToString(" · ")),
+                                color = Dash.Teal,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         relayState.lastError?.let { err ->
                             Spacer(Modifier.height(4.dp))
                             Text(err, color = Dash.Amber, style = MaterialTheme.typography.bodySmall)
@@ -264,7 +276,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.autopilot_main_bt_label), color = Dash.Muted, fontSize = 11.sp)
+                                Text(stringResource(R.string.autopilot_main_bt_title), color = Dash.Muted, fontSize = 11.sp)
                                 Text(
                                     pairedMainName ?: stringResource(R.string.autopilot_main_bt_none),
                                     color = Dash.Text,
@@ -297,9 +309,22 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                             Spacer(Modifier.height(8.dp))
                             Text(st, color = if (relayState.clientConnected) Dash.Emerald else Dash.Teal, style = MaterialTheme.typography.bodySmall)
                         }
+                        if (autoPilot) {
+                            Spacer(Modifier.height(10.dp))
+                            if (relayState.autoPilotActive) {
+                                AmberButton(stringResource(R.string.autopilot_stop_now), {
+                                    stopDongleAutoPilotService(context)
+                                })
+                            } else {
+                                GlowButton(stringResource(R.string.autopilot_start_now), {
+                                    startDongleAutoPilotService(context)
+                                })
+                            }
+                        }
                     }
 
                     RelayTileCard {
+                        var savedIp by remember { mutableStateOf(AppSettings.relaySavedHostIp(context).orEmpty()) }
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 showPinEntryDialog(context, pin) { entered ->
@@ -319,6 +344,33 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.relay_pin_edit), color = Dash.Teal, fontWeight = FontWeight.Bold)
                             }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Dash.Track)
+                                .clickable {
+                                    showIpEntryDialog(context, savedIp) { entered ->
+                                        AppSettings.setRelaySavedHostIp(context, entered.ifBlank { null })
+                                        savedIp = entered
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.relay_manual_ip_label), color = Dash.Muted, fontSize = 11.sp)
+                                Text(
+                                    savedIp.ifBlank { stringResource(R.string.relay_manual_ip_auto) },
+                                    color = Dash.Text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            Text(stringResource(R.string.relay_pin_edit), color = Dash.Teal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                         Spacer(Modifier.height(14.dp))
                         GlowButton(
@@ -392,6 +444,37 @@ fun stopPocketRelayService(context: Context) {
     context.startService(
         Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_STOP_POCKET_RELAY),
     )
+}
+
+fun startDongleAutoPilotService(context: Context) {
+    context.startForegroundService(
+        Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_START_AUTOPILOT_DONGLE),
+    )
+}
+
+fun stopDongleAutoPilotService(context: Context) {
+    context.startService(
+        Intent(context, UsbLinkForegroundService::class.java).setAction(UsbLinkForegroundService.ACTION_STOP_AUTOPILOT_DONGLE),
+    )
+}
+
+private fun showIpEntryDialog(context: Context, current: String, onSaved: (String) -> Unit) {
+    val input = EditText(context).apply {
+        setText(current)
+        hint = "192.168.43.1"
+    }
+    AlertDialog.Builder(context)
+        .setTitle(R.string.relay_manual_ip_label)
+        .setMessage(R.string.relay_manual_ip_body)
+        .setView(input)
+        .setPositiveButton(R.string.save) { _, _ ->
+            onSaved(input.text.toString().trim())
+        }
+        .setNeutralButton(R.string.clear) { _, _ ->
+            onSaved("")
+        }
+        .setNegativeButton(R.string.cancel, null)
+        .show()
 }
 
 private fun showPinEntryDialog(context: Context, current: String, onSaved: (String) -> Unit) {

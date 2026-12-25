@@ -100,11 +100,25 @@ class UsbLinkForegroundService : Service() {
     // reconnect loop, notification gone.
     private val detachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            Log.i(TAG, "USB_ACCESSORY_DETACHED -- cancelling pending reconnects and stopping in 30s unless reattached")
-            // Never hammer openAccessory() against an unplugged cable.
+            Log.i(TAG, "USB_ACCESSORY_DETACHED -- closing dead session, cancelling reconnects, stopping in 30s unless reattached")
+            // Never hammer openAccessory() against an unplugged cable, and never leave
+            // a dead session blocking a quick replug within the 30s grace window.
             transportReconnectRunnable?.let { handler.removeCallbacks(it) }
             transportReconnectRunnable = null
             transportReconnectAttempts = 0
+            lastCableAccessoryKey = null
+            lastCableAttachElapsedMs = 0L
+            pendingAccessory = null
+            val deadSession = session
+            session = null
+            deadSession?.stop()
+            ConnectionStateHolder.update {
+                if (it.link == CarLink.CABLE) {
+                    it.copy(phase = ConnectionPhase.DISCONNECTED, link = CarLink.NONE, lastError = null)
+                } else {
+                    it
+                }
+            }
             dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this@UsbLinkForegroundService)
             detachStopRunnable?.let { handler.removeCallbacks(it) }
             val runnable = Runnable {
@@ -180,6 +194,13 @@ class UsbLinkForegroundService : Service() {
                 acquireWakeLock()
                 dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
             }
+            ACTION_STOP_AUTOPILOT_DONGLE -> {
+                dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
+                if (session == null && !pocketRelayMode && !wirelessQdMode) {
+                    stopping = true
+                    stopSelfCleanly()
+                }
+            }
             ACTION_PREWARM_AA -> {
                 Log.i(TAG, "onStartCommand: ACTION_PREWARM_AA")
                 startForegroundWithMic(wireless = false, needMic = false)
@@ -218,15 +239,18 @@ class UsbLinkForegroundService : Service() {
         Log.i(TAG, "handleStart: ${intent.action} with accessory=${accessory.manufacturer}/${accessory.model}")
         val accKey = "${accessory.manufacturer}:${accessory.model}:${accessory.version}"
         val now = android.os.SystemClock.elapsedRealtime()
-        val snapPhase = ConnectionStateHolder.snapshot.phase
         if (session != null && !stopping && accKey == lastCableAccessoryKey &&
-            (now - lastCableAttachElapsedMs < 2_500L ||
-                snapPhase == ConnectionPhase.ATTACHED || snapPhase == ConnectionPhase.STREAMING)
+            now - lastCableAttachElapsedMs < 2_000L
         ) {
-            Log.i(TAG, "handleStart: ignoring duplicate attach for active session ($accKey)")
+            Log.i(TAG, "handleStart: ignoring duplicate attach within 2s ($accKey)")
             detachStopRunnable?.let { handler.removeCallbacks(it) }
             detachStopRunnable = null
             return
+        }
+        // Cable wins over Pocket Relay too (avoids port/BT contention when user plugs in directly).
+        if (pocketRelayMode) {
+            pocketRelayMode = false
+            dev.caraalink.relay.RelayManager.stopHost(this)
         }
         lastCableAccessoryKey = accKey
         lastCableAttachElapsedMs = now
@@ -731,7 +755,11 @@ class UsbLinkForegroundService : Service() {
         val old = session
         session = null
         old?.stop()
-        val acc = pendingAccessory
+        lastCableAccessoryKey = null
+        lastCableAttachElapsedMs = 0L
+        val acc = pendingAccessory ?: runCatching {
+            getSystemService(UsbManager::class.java)?.accessoryList?.firstOrNull()
+        }.getOrNull()?.also { pendingAccessory = it }
         if (acc == null) {
             ConnectionStateHolder.update {
                 it.copy(phase = ConnectionPhase.DISCONNECTED, link = CarLink.NONE, lastError = null)
@@ -889,6 +917,7 @@ class UsbLinkForegroundService : Service() {
         const val ACTION_START_POCKET_RELAY = "dev.caraalink.service.action.START_POCKET_RELAY"
         const val ACTION_STOP_POCKET_RELAY = "dev.caraalink.service.action.STOP_POCKET_RELAY"
         const val ACTION_START_AUTOPILOT_DONGLE = "dev.caraalink.service.action.START_AUTOPILOT_DONGLE"
+        const val ACTION_STOP_AUTOPILOT_DONGLE = "dev.caraalink.service.action.STOP_AUTOPILOT_DONGLE"
         const val ACTION_PREWARM_AA = "dev.caraalink.service.action.PREWARM_AA"
         const val ACTION_FORCE_RESET_CAR_LINK = "dev.caraalink.service.action.FORCE_RESET_CAR_LINK"
         const val ACTION_RESTART_AA = "dev.caraalink.service.action.RESTART_AA"

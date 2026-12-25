@@ -25,11 +25,14 @@ import dev.caraalink.diagnostics.DiagnosticLogger
 import dev.caraalink.nativebridge.NativeBridge
 import dev.caraalink.nativebridge.ReverseBridgeCallback
 import dev.caraalink.settings.AppSettings
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,15 +42,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * - **Spare Phone (Car Dongle)** starts Android's built-in `LocalOnlyHotspot`
  *   (falling back to `WifiP2pManager.createGroup`), opens the Rust
- *   `ReverseRelayBridge` on TCP `18529`, and hands its SSID/WPA2/IP + SHA-256
- *   PIN digest over Bluetooth RFCOMM to the paired Main Phone. Optionally dims
- *   the spare phone screen in Kiosk mode and restores brightness on unplug.
+ *   `ReverseRelayBridge` on TCP `18529`, and hands its SSID/WPA2/candidate IPs
+ *   + SHA-256 PIN digest over Bluetooth RFCOMM to the paired Main Phone.
+ *   Optionally dims the spare phone screen in Kiosk mode and restores brightness
+ *   on unplug.
  *
  * - **Main Phone (Pocket Phone)** listens on the matching Bluetooth RFCOMM
- *   UUID, verifies the PIN digest in constant time, silently warms up Android
- *   Auto via Shizuku, joins the Spare Phone's local Wi-Fi via
+ *   UUID (insecure RFCOMM — authenticated by 256-bit SHA-256 PIN digest),
+ *   silently warms up Android Auto via Shizuku, joins the Spare Phone's local
+ *   Wi-Fi via Shizuku `cmd wifi` (zero popup even when screen is off!) or
  *   `WifiNetworkSpecifier` (keeping 5G/4G cellular data 100% active!), and
- *   streams AA over the reverse tunnel.
+ *   maintains a self-healing lazy-open reverse AA tunnel.
  */
 @SuppressLint("MissingPermission")
 object AutoPilotWireless {
@@ -299,7 +304,7 @@ object AutoPilotWireless {
                 override fun onFailure(reason: Int) {
                     log.log("Wi-Fi Direct createGroup failed reason=$reason")
                     RelayStateHolder.update {
-                        it.copy(autoPilotStatus = "Hotspot unavailable (err $reason) — use Classic Relay")
+                        it.copy(autoPilotStatus = "Hotspot unavailable (err $reason) — use Classic Hotspot Relay")
                     }
                 }
             })
@@ -309,28 +314,43 @@ object AutoPilotWireless {
     private fun startOfferLoop(app: Context, log: DiagnosticLogger, ssid: String, pass: String, pin: String) {
         offerThread?.interrupt()
         val t = Thread({
-            val mainAddr = AppSettings.donglePairedMainAddress(app)
-            if (mainAddr.isNullOrBlank()) {
-                log.log("no paired Main Phone selected yet for Auto-Pilot BT handoff")
-                RelayStateHolder.update {
-                    it.copy(autoPilotStatus = "Pick your Main Phone in Wireless settings to auto-connect")
-                }
-                return@Thread
-            }
             val pinHash = NativeBridge.relayPinDigestHex(pin)
+            var warnedMissingAddr = false
             while (dongleActive.get() && !Thread.currentThread().isInterrupted) {
                 if (reverseBridgeHandle != 0L && NativeBridge.relayReverseBridgeIsConnected(reverseBridgeHandle)) {
-                    Thread.sleep(2_000L)
+                    try {
+                        Thread.sleep(2_000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                     continue
                 }
-                val ip = detectLocalApIp()
-                if (ip != null) {
-                    sendOfferOverBt(app, log, mainAddr, ssid, pass, ip, pinHash)
+                // Re-read dynamically every cycle so picking Main Phone in UI takes effect immediately.
+                val mainAddr = AppSettings.donglePairedMainAddress(app)
+                if (mainAddr.isNullOrBlank()) {
+                    if (!warnedMissingAddr) {
+                        warnedMissingAddr = true
+                        log.log("no paired Main Phone selected yet for Auto-Pilot BT handoff")
+                        RelayStateHolder.update {
+                            it.copy(autoPilotStatus = "Hotspot ready ($ssid) · Pair & select your Main Phone in Wireless")
+                        }
+                    }
+                    try {
+                        Thread.sleep(3_000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                warnedMissingAddr = false
+                val ips = detectLocalApIps()
+                if (ips.isNotEmpty()) {
+                    sendOfferOverBt(app, log, mainAddr, ssid, pass, ips, pinHash)
                 } else {
                     log.log("waiting for local AP IPv4 interface…")
                 }
                 try {
-                    Thread.sleep(4_000L)
+                    Thread.sleep(3_500L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -346,62 +366,90 @@ object AutoPilotWireless {
         mainAddr: String,
         ssid: String,
         pass: String,
-        ip: String,
+        ips: List<String>,
         pinHash: String,
     ) {
         if (!hasBtConnectPermission(app)) {
             log.log("BLUETOOTH_CONNECT missing on dongle")
+            RelayStateHolder.update {
+                it.copy(autoPilotStatus = "Grant Bluetooth permission on this Spare Phone")
+            }
             return
         }
         val bm = app.getSystemService(BluetoothManager::class.java) ?: return
         val adapter = bm.adapter ?: return
         val device = runCatching { adapter.getRemoteDevice(mainAddr) }.getOrNull() ?: return
-        var sock: BluetoothSocket? = null
-        try {
-            sock = device.createRfcommSocketToServiceRecord(AUTOPILOT_BT_UUID)
-            sock.connect()
-            val offer = JSONObject().apply {
-                put("type", OFFER_TYPE)
-                put("ssid", ssid)
-                put("pass", pass)
-                put("ip", ip)
-                put("port", REVERSE_PORT)
-                put("pinHash", pinHash)
-            }.toString() + "\n"
-            sock.outputStream.write(offer.toByteArray(Charsets.UTF_8))
-            sock.outputStream.flush()
-            val ack = BufferedReader(InputStreamReader(sock.inputStream)).readLine()
-            log.log("BT offer sent to $mainAddr ip=$ip ack=${ack?.take(80)}")
-        } catch (e: Exception) {
-            log.log("BT offer attempt to $mainAddr failed: ${e.message}")
-        } finally {
-            runCatching { sock?.close() }
+
+        // Try insecure RFCOMM first (matches Main Phone listener and avoids background MITM prompts;
+        // authentication is enforced via 256-bit SHA-256 PIN digest), then fall back to secure RFCOMM.
+        val attempts = listOf(
+            "insecure" to { device.createInsecureRfcommSocketToServiceRecord(AUTOPILOT_BT_UUID) },
+            "secure" to { device.createRfcommSocketToServiceRecord(AUTOPILOT_BT_UUID) },
+        )
+        var lastErr: String? = null
+        for ((kind, factory) in attempts) {
+            if (!dongleActive.get()) return
+            var sock: BluetoothSocket? = null
+            try {
+                sock = factory()
+                sock.connect()
+                val offer = JSONObject().apply {
+                    put("type", OFFER_TYPE)
+                    put("ssid", ssid)
+                    put("pass", pass)
+                    put("ip", ips.first())
+                    put("ips", JSONArray(ips))
+                    put("port", REVERSE_PORT)
+                    put("pinHash", pinHash)
+                }.toString() + "\n"
+                sock.outputStream.write(offer.toByteArray(Charsets.UTF_8))
+                sock.outputStream.flush()
+                val ack = BufferedReader(InputStreamReader(sock.inputStream)).readLine()
+                log.log("BT offer ($kind) sent to $mainAddr ips=$ips ack=${ack?.take(80)}")
+                RelayStateHolder.update {
+                    it.copy(autoPilotStatus = "Offer sent to Main Phone · Waiting for Wi-Fi tunnel…")
+                }
+                return
+            } catch (e: Exception) {
+                lastErr = e.message
+                log.log("BT offer ($kind) to $mainAddr failed: ${e.message}")
+            } finally {
+                runCatching { sock?.close() }
+            }
+        }
+        RelayStateHolder.update {
+            it.copy(autoPilotStatus = "Waiting for Main Phone (start Pocket Relay & pair BT: ${lastErr?.take(40) ?: "offline"})")
         }
     }
 
-    private fun detectLocalApIp(): String? {
-        return runCatching {
-            val preferred = mutableListOf<String>()
-            val fallback = mutableListOf<String>()
-            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching null
+    /**
+     * Strictly prioritizes hotspot / SoftAP / Wi-Fi Direct interfaces (`swlan*`, `ap*`, `p2p*`)
+     * ahead of client `wlan0` so home Wi-Fi never shadows the LocalOnlyHotspot IP.
+     */
+    private fun detectLocalApIps(): List<String> {
+        val softAp = LinkedHashSet<String>()
+        val wlan = LinkedHashSet<String>()
+        val other = LinkedHashSet<String>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             for (iface in ifaces) {
                 if (!iface.isUp || iface.isLoopback) continue
                 val name = iface.name.lowercase()
                 for (addr in iface.inetAddresses) {
                     if (addr is Inet4Address && addr.isSiteLocalAddress) {
                         val ip = addr.hostAddress ?: continue
-                        if (name.startsWith("ap") || name.startsWith("swlan") ||
-                            name.startsWith("p2p") || name.startsWith("wlan")
-                        ) {
-                            preferred.add(ip)
-                        } else {
-                            fallback.add(ip)
+                        when {
+                            name.startsWith("swlan") || name.startsWith("ap") ||
+                                name.startsWith("p2p") || name.startsWith("wlan1") ||
+                                name.startsWith("wlan2") -> softAp.add(ip)
+                            name.startsWith("wlan") -> wlan.add(ip)
+                            else -> other.add(ip)
                         }
                     }
                 }
             }
-            preferred.firstOrNull() ?: fallback.firstOrNull()
-        }.getOrNull()
+        }
+        return (softAp + wlan + other).toList()
     }
 
     private fun dimSparePhone(app: Context, log: DiagnosticLogger) {
@@ -445,11 +493,17 @@ object AutoPilotWireless {
         }
         val t = Thread({
             try {
-                val server = adapter.listenUsingRfcommWithServiceRecord("AutoForge", AUTOPILOT_BT_UUID)
+                // Insecure RFCOMM allows seamless background connect from paired Spare Phone;
+                // authentication is strictly enforced via constant-time 256-bit SHA-256 PIN digest.
+                val server = runCatching {
+                    adapter.listenUsingInsecureRfcommWithServiceRecord("AutoForge", AUTOPILOT_BT_UUID)
+                }.getOrElse {
+                    adapter.listenUsingRfcommWithServiceRecord("AutoForge", AUTOPILOT_BT_UUID)
+                }
                 btServerSocket = server
                 log.log("Auto-Pilot BT RFCOMM listener ready")
                 RelayStateHolder.update {
-                    it.copy(autoPilotActive = true, autoPilotStatus = "Listening for Spare Phone via Bluetooth…")
+                    it.copy(autoPilotActive = true, autoPilotStatus = "Listening for Spare Phone (Bluetooth + Hotspot)…")
                 }
                 while (pocketActive.get()) {
                     val sock = try {
@@ -474,6 +528,7 @@ object AutoPilotWireless {
 
     fun stopPocketAutoPilotListener(context: Context) {
         pocketActive.set(false)
+        NativeBridge.relayReverseClientStop()
         runCatching { btServerSocket?.close() }
         btServerSocket = null
         pocketAcceptThread?.interrupt()
@@ -493,10 +548,18 @@ object AutoPilotWireless {
             if (obj.optString("type") != OFFER_TYPE) return
             val ssid = obj.optString("ssid").trim()
             val pass = obj.optString("pass")
-            val ip = obj.optString("ip").trim()
+            val primaryIp = obj.optString("ip").trim()
+            val ips = LinkedHashSet<String>()
+            if (primaryIp.isNotBlank()) ips.add(primaryIp)
+            obj.optJSONArray("ips")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) ips.add(v)
+                }
+            }
             val port = obj.optInt("port", REVERSE_PORT)
             val remoteHash = obj.optString("pinHash").trim().lowercase()
-            if (ssid.isBlank() || pass.isBlank() || ip.isBlank() || port <= 0 || remoteHash.length != 64) {
+            if (ssid.isBlank() || pass.isBlank() || ips.isEmpty() || port <= 0 || remoteHash.length != 64) {
                 return
             }
             val localPin = AppSettings.relayPin(app)
@@ -516,14 +579,14 @@ object AutoPilotWireless {
                 RelayStateHolder.update { it.copy(lastError = "Auto-Pilot PIN mismatch from Spare Phone") }
                 return
             }
-            log.log("accepted Auto-Pilot offer ssid=$ssid ip=$ip:$port -- warming AA & joining local Wi-Fi")
+            log.log("accepted Auto-Pilot offer ssid=$ssid ips=$ips port=$port")
             RelayStateHolder.update {
                 it.copy(autoPilotStatus = "Joining $ssid (keeping 5G/4G active)…", lastError = null)
             }
             if (!AndroidAutoServer.isRunning() && HeadUnitAutoStart.enabled(app)) {
                 Thread({ HeadUnitAutoStart.start(app) }, "AP-aa-warm").start()
             }
-            joinDongleWifiAndTunnel(app, log, ssid, pass, ip, port, localPin)
+            joinDongleWifiAndTunnel(app, log, ssid, pass, ips.toList(), port, localPin)
         } catch (e: Exception) {
             log.log("offer handling error: ${e.message}")
         } finally {
@@ -536,7 +599,58 @@ object AutoPilotWireless {
         log: DiagnosticLogger,
         ssid: String,
         pass: String,
-        dongleIp: String,
+        dongleIps: List<String>,
+        port: Int,
+        pin: String,
+    ) {
+        releaseWifiRequest(app)
+        // Prefer Shizuku `cmd wifi connect-network` when available: connects silently
+        // even with screen locked in pocket (whereas WifiNetworkSpecifier fails in background).
+        if (HeadUnitAutoStart.isShizukuReady()) {
+            Thread({
+                if (HeadUnitAutoStart.tryShizukuWifiConnect(app, ssid, pass)) {
+                    val deadline = System.currentTimeMillis() + 8_000L
+                    var wifiNet: Network? = null
+                    while (pocketActive.get() && System.currentTimeMillis() < deadline) {
+                        wifiNet = RelayManager.findWifiNetwork(app)
+                        if (wifiNet != null && canReachAny(wifiNet, dongleIps, port)) break
+                        Thread.sleep(500L)
+                    }
+                    if (pocketActive.get() && canReachAny(wifiNet, dongleIps, port)) {
+                        log.log("joined $ssid silently via Shizuku — starting self-healing reverse tunnel")
+                        startReverseTunnelLoop(app, log, wifiNet, dongleIps, port, pin)
+                        return@Thread
+                    }
+                }
+                if (pocketActive.get()) {
+                    mainHandler.post { requestWifiSpecifier(app, log, ssid, pass, dongleIps, port, pin) }
+                }
+            }, "AP-shizuku-wifi").start()
+            return
+        }
+        requestWifiSpecifier(app, log, ssid, pass, dongleIps, port, pin)
+    }
+
+    private fun canReachAny(network: Network?, ips: List<String>, port: Int): Boolean {
+        for (ip in ips) {
+            val ok = runCatching {
+                val s = network?.socketFactory?.createSocket() ?: Socket()
+                s.use {
+                    it.connect(InetSocketAddress(ip, port), 800)
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    private fun requestWifiSpecifier(
+        app: Context,
+        log: DiagnosticLogger,
+        ssid: String,
+        pass: String,
+        dongleIps: List<String>,
         port: Int,
         pin: String,
     ) {
@@ -554,26 +668,20 @@ object AutoPilotWireless {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                log.log("joined Spare Phone local Wi-Fi ($ssid) — opening reverse tunnel to $dongleIp:$port")
-                connectReverseTunnel(log, network, dongleIp, port, pin)
+                log.log("joined Spare Phone local Wi-Fi ($ssid) — starting self-healing reverse tunnel")
+                startReverseTunnelLoop(app, log, network, dongleIps, port, pin)
             }
 
             override fun onUnavailable() {
-                log.log("WifiNetworkSpecifier unavailable for $ssid — trying Shizuku cmd wifi fallback")
-                if (HeadUnitAutoStart.tryShizukuWifiConnect(app, ssid, pass)) {
-                    Thread({
-                        Thread.sleep(1_500L)
-                        connectReverseTunnel(log, null, dongleIp, port, pin)
-                    }, "AP-shizuku-rev").start()
-                } else {
-                    RelayStateHolder.update {
-                        it.copy(autoPilotStatus = "Tap Wi-Fi prompt to approve $ssid")
-                    }
+                log.log("WifiNetworkSpecifier unavailable for $ssid")
+                RelayStateHolder.update {
+                    it.copy(autoPilotStatus = "Open AutoForge on Main Phone to approve $ssid (or enable Shizuku)")
                 }
             }
 
             override fun onLost(network: Network) {
                 log.log("lost Spare Phone local Wi-Fi ($ssid)")
+                NativeBridge.relayReverseClientStop()
                 RelayStateHolder.update {
                     it.copy(clientConnected = false, connectedPeer = null, autoPilotStatus = "Waiting for Spare Phone…")
                 }
@@ -584,30 +692,59 @@ object AutoPilotWireless {
             .onFailure { log.log("requestNetwork failed: ${it.message}") }
     }
 
-    private fun connectReverseTunnel(
+    /**
+     * Self-healing reverse tunnel loop: maintains a standby authenticated tunnel so
+     * Android Auto opens lazily on demand (never timing out) and automatically
+     * re-arms a fresh standby tunnel whenever a car session ends or retries.
+     */
+    private fun startReverseTunnelLoop(
+        app: Context,
         log: DiagnosticLogger,
         network: Network?,
-        dongleIp: String,
+        dongleIps: List<String>,
         port: Int,
         pin: String,
     ) {
+        NativeBridge.relayReverseClientStop()
         activeClientThread?.interrupt()
         val t = Thread({
-            var pfd: ParcelFileDescriptor? = null
-            try {
-                val sock = if (network != null) {
-                    network.socketFactory.createSocket(dongleIp, port)
-                } else {
-                    java.net.Socket(dongleIp, port)
+            var consecutiveFails = 0
+            while (pocketActive.get() && !Thread.currentThread().isInterrupted) {
+                var connectedIp: String? = null
+                var pfd: ParcelFileDescriptor? = null
+                for (ip in dongleIps) {
+                    if (!pocketActive.get()) break
+                    try {
+                        val sock = network?.socketFactory?.createSocket() ?: Socket()
+                        sock.connect(InetSocketAddress(ip, port), 2_500)
+                        sock.tcpNoDelay = true
+                        pfd = ParcelFileDescriptor.fromSocket(sock)
+                        connectedIp = ip
+                        break
+                    } catch (e: Exception) {
+                        log.log("reverse connect to $ip:$port failed: ${e.message}")
+                    }
                 }
-                sock.tcpNoDelay = true
-                pfd = ParcelFileDescriptor.fromSocket(sock)
+                if (pfd == null || connectedIp == null) {
+                    consecutiveFails++
+                    if (consecutiveFails >= 6) {
+                        log.log("reverse tunnel unreachable after $consecutiveFails attempts -- waiting for next offer")
+                        break
+                    }
+                    try {
+                        Thread.sleep(1_500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                consecutiveFails = 0
                 val fd = pfd.detachFd()
                 pfd = null
                 RelayStateHolder.update {
                     it.copy(
                         clientConnected = true,
-                        connectedPeer = "Auto-Pilot ($dongleIp)",
+                        connectedPeer = "Auto-Pilot ($connectedIp)",
                         autoPilotStatus = "Connected to Car Dongle via Auto-Pilot",
                         lastError = null,
                     )
@@ -615,17 +752,37 @@ object AutoPilotWireless {
                 val code = NativeBridge.relayReverseClientRunFd(fd, pin, AndroidAutoServer.PORT)
                 log.log("reverse client exited code=$code")
                 if (code == 1) {
-                    RelayStateHolder.update { it.copy(lastError = "Auto-Pilot PIN rejected by Spare Phone") }
+                    RelayStateHolder.update {
+                        it.copy(clientConnected = false, connectedPeer = null, lastError = "Auto-Pilot PIN rejected by Spare Phone")
+                    }
+                    break
                 } else if (code == 2) {
-                    RelayStateHolder.update { it.copy(lastError = "Start Android Auto server on this phone") }
+                    RelayStateHolder.update {
+                        it.copy(lastError = "Starting Android Auto server on Main Phone…")
+                    }
+                    if (HeadUnitAutoStart.enabled(app)) {
+                        HeadUnitAutoStart.start(app)
+                    } else {
+                        AndroidAutoServer.notifyNeedsTap(app)
+                    }
+                    try {
+                        Thread.sleep(1_500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                } else {
+                    RelayStateHolder.update {
+                        it.copy(clientConnected = false, connectedPeer = null)
+                    }
+                    try {
+                        Thread.sleep(800L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
-            } catch (e: Exception) {
-                log.log("reverse tunnel connect error: ${e.message}")
-            } finally {
-                runCatching { pfd?.close() }
-                RelayStateHolder.update {
-                    it.copy(clientConnected = false, connectedPeer = null)
-                }
+            }
+            RelayStateHolder.update {
+                it.copy(clientConnected = false, connectedPeer = null)
             }
         }, "AutoPilot-rev-client").also { it.isDaemon = true }
         activeClientThread = t

@@ -54,6 +54,7 @@ object HeadUnitAutoStart {
     private val sessions = Collections.synchronizedSet(HashSet<Any>())
     @Volatile private var pendingStop: Runnable? = null
     @Volatile private var unlockReceiver: BroadcastReceiver? = null
+    @Volatile private var amStartBlockedForUid: Boolean = false
     private val running = Any()
 
     fun enabled(context: Context): Boolean = AppSettings.shizukuAutoStart(context)
@@ -150,6 +151,11 @@ object HeadUnitAutoStart {
      * `am start-foreground-service -W` first, then without `-W`, then `am startservice`.
      */
     private fun startService(context: Context, log: DiagnosticLogger): Boolean {
+        val uid = runCatching { Shizuku.getUid() }.getOrDefault(-1)
+        if (amStartBlockedForUid && uid != 0) {
+            log.log("skipping am start-foreground-service (non-exported for uid=$uid) -> using direct UI tap")
+            return false
+        }
         val service = component(context) ?: return false
         val attempts = listOf(
             "start-foreground-service -W" to Cmd.startForegroundServiceWait(service),
@@ -159,17 +165,20 @@ object HeadUnitAutoStart {
         for ((label, cmd) in attempts) {
             val out = run(cmd).trim()
             log.log("am $label -> $out")
-            val waitMs = if (label.endsWith("-W")) 2_500L else 2_000L
+            val hardRejected = out.contains("Permission Denial", ignoreCase = true) ||
+                out.contains("not exported", ignoreCase = true) ||
+                out.contains("does not exist", ignoreCase = true)
+            if (hardRejected) {
+                // Fail fast (0ms wasted!) when Android rejects unexported service start from uid=2000.
+                if (uid != 0 && out.contains("not exported", ignoreCase = true)) {
+                    amStartBlockedForUid = true
+                }
+                break
+            }
+            val waitMs = if (label.endsWith("-W")) 2_000L else 1_500L
             if (waitForServer(waitMs)) {
                 log.log("server listening ($label)")
                 return true
-            }
-            if (out.contains("Permission Denial", ignoreCase = true) ||
-                out.contains("not exported", ignoreCase = true) ||
-                out.contains("does not exist", ignoreCase = true)
-            ) {
-                // Skip redundant am calls if Android outright rejects external start.
-                break
             }
         }
         return false
@@ -179,16 +188,25 @@ object HeadUnitAutoStart {
         val service = component(context) ?: ComponentName(AA_PACKAGE, DEFAULT_SERVICE_CLASS)
         val stopOut = run(Cmd.stopService(service)).trim()
         log.log("am stop-service -> $stopOut")
-        val waitUntil = System.currentTimeMillis() + 1_200L
-        while (System.currentTimeMillis() < waitUntil) {
-            if (!AndroidAutoServer.isRunning()) {
-                log.log("head unit server stopped cleanly via stop-service")
-                return true
+        val stopFailed = stopOut.contains("Error stopping service", ignoreCase = true) ||
+            stopOut.contains("not exported", ignoreCase = true) ||
+            stopOut.contains("Permission Denial", ignoreCase = true)
+        if (!stopFailed) {
+            val waitUntil = System.currentTimeMillis() + 1_200L
+            while (System.currentTimeMillis() < waitUntil) {
+                if (!AndroidAutoServer.isRunning()) {
+                    log.log("head unit server stopped cleanly via stop-service")
+                    return true
+                }
+                Thread.sleep(200)
             }
-            Thread.sleep(200)
         }
         log.log("fallback am force-stop $AA_PACKAGE -> ${run(Cmd.forceStopAa()).trim()}")
-        Thread.sleep(1_000)
+        val forceUntil = System.currentTimeMillis() + 1_500L
+        while (System.currentTimeMillis() < forceUntil) {
+            if (!AndroidAutoServer.isRunning()) break
+            Thread.sleep(150)
+        }
         val stopped = !AndroidAutoServer.isRunning()
         log.log("head unit server stopped after force-stop: $stopped")
         return stopped
@@ -451,7 +469,7 @@ object HeadUnitAutoStart {
 
             fun startForegroundServiceWait(service: ComponentName): Cmd {
                 require(service.packageName == AA_PACKAGE && isSafeServiceName(service.className))
-                return Cmd(listOf(AM, "start-foreground-service", "-W", service.flattenToString()))
+                return Cmd(listOf(AM, "start-foreground-service", "-W", "-n", service.flattenToString()))
             }
 
             fun startForegroundService(service: ComponentName): Cmd {

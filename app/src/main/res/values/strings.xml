@@ -240,7 +240,7 @@
     <string name="tile_qs_aa_server">AA Server</string>
     <string name="tile_qs_working">Working…</string>
 
-    <string name="easter_wordmark_toast">Forged in Rust · AutoForge v3.0.0</string>
+    <string name="easter_wordmark_toast">Forged in Rust · AutoForge v3.1.0</string>
     <string name="easter_countdown">%1$d more taps to unlock the forge…</string>
     <string name="easter_origins_title">Origins of the Forge</string>
     <string name="easter_origins_body">Built by Fluxolo on a pure Rust core — standing on the shoulders of the builders who sparked the idea:\n\n• JObersi10 — creator of CarAALink, proving phone-link mirroring could run Android Auto.\n• Ali Morgan (alimorgaan) — pioneer behind early community builds and testing.\n• Eyad (Trabiz0) — creator of AA-Bridge, refining the Kotlin bridge experience.\n\nNo ads. No paywalls. No tracking. Just open-source code forged for every driver.</string>
@@ -252,6 +252,8 @@
     <string name="home_server_btn_stop">Stop</string>
     <string name="home_force_reset_link">Force Reset Car Link</string>
     <string name="home_force_reset_done">Car link reset — unplug &amp; plug back in if needed</string>
+    <string name="home_connect_usb">Connect Car (USB)</string>
+    <string name="home_usb_not_detected">No car USB detected yet — plug in the USB data cable and open QDLink / CarbitLink on your car screen</string>
 
     <string name="settings_cat_connection">Connection &amp; Wireless</string>
     <string name="settings_cat_aa">Android Auto &amp; Driving</string>
@@ -272,8 +274,15 @@
     <string name="autopilot_toggle_title">Auto-Pilot wireless handoff</string>
     <string name="autopilot_toggle_summary">Pairs Main &amp; Spare phones over Bluetooth + local Wi-Fi hotspot while keeping 4G/5G cellular data alive</string>
     <string name="autopilot_pick_main_bt_title">Select paired Main Phone</string>
+    <string name="autopilot_main_bt_title">Paired Main Phone (Bluetooth)</string>
     <string name="autopilot_main_bt_label">Main Phone Bluetooth: %1$s</string>
     <string name="autopilot_main_bt_none">Not selected — tap to pick your Main Phone</string>
+    <string name="autopilot_start_now">Start Auto-Pilot Now</string>
+    <string name="autopilot_stop_now">Stop Auto-Pilot</string>
+    <string name="relay_host_ips">Main Phone IP: %1$s</string>
+    <string name="relay_manual_ip_label">Main Phone IP (optional override)</string>
+    <string name="relay_manual_ip_auto">Auto-detect over Hotspot</string>
+    <string name="relay_manual_ip_body">Leave blank for automatic discovery, or enter the IP shown on your Main Phone (e.g. 192.168.43.1).</string>
     <string name="autopilot_kiosk_title">Dim spare phone screen (Kiosk)</string>
     <string name="autopilot_kiosk_summary">Lowers screen brightness while streaming to reduce heat in the center console</string>
     <string name="autopilot_routines_btn">Samsung Modes &amp; Routines guide</string>

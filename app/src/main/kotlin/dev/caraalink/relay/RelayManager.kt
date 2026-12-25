@@ -2,6 +2,8 @@ package dev.caraalink.relay
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import dev.caraalink.aa.AndroidAutoServer
@@ -11,6 +13,7 @@ import dev.caraalink.nativebridge.RelayHostCallback
 import dev.caraalink.settings.AppSettings
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.net.NetworkInterface
 
 data class DiscoveredRelayHost(
     val ip: String,
@@ -58,32 +61,109 @@ object RelayManager {
     @Volatile
     private var hostHandle: Long = 0L
 
-    @Suppress("DEPRECATION")
-    fun wifiGatewayIp(context: Context): String? {
+    private val COMMON_HOTSPOT_GATEWAYS = listOf(
+        "192.168.43.1",
+        "192.168.49.1",
+        "192.168.137.1",
+        "192.168.187.1",
+        "192.168.225.1",
+    )
+
+    /** Returns local hotspot/Wi-Fi IPv4 addresses on this device (AP interfaces ranked first). */
+    fun localLanIps(): List<String> {
+        val ap = LinkedHashSet<String>()
+        val wlan = LinkedHashSet<String>()
+        val other = LinkedHashSet<String>()
         runCatching {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            val net = cm?.activeNetwork
-            val props = net?.let { cm.getLinkProperties(it) }
-            val gw = props?.routes
-                ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-                ?.gateway as? Inet4Address
-            if (gw != null && gw.hostAddress != "0.0.0.0") {
-                return gw.hostAddress
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            for (iface in ifaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                for (addr in iface.inetAddresses) {
+                    if (addr is Inet4Address && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        when {
+                            name.startsWith("swlan") || name.startsWith("ap") || name.startsWith("p2p") -> ap.add(ip)
+                            name.startsWith("wlan") -> wlan.add(ip)
+                            else -> other.add(ip)
+                        }
+                    }
+                }
+            }
+        }
+        return (ap + wlan + other).toList()
+    }
+
+    /** Finds the active Wi-Fi [Network] even when cellular is the default internet route. */
+    @Suppress("DEPRECATION")
+    fun findWifiNetwork(context: Context): Network? {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        return runCatching {
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Collects all plausible Main Phone hotspot / LAN gateway IPs across every
+     * `TRANSPORT_WIFI` network (works even when the Spare Phone has cellular active
+     * or the hotspot has no internet).
+     */
+    @Suppress("DEPRECATION")
+    fun wifiGatewayCandidates(context: Context): String? {
+        val ips = LinkedHashSet<String>()
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching
+            val nets = buildList {
+                cm.allNetworks.forEach { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add(net)
+                }
+                cm.activeNetwork?.let { if (!contains(it)) add(it) }
+            }
+            for (net in nets) {
+                val props = cm.getLinkProperties(net) ?: continue
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val dhcp = props.dhcpServerAddress
+                    if (dhcp is Inet4Address && dhcp.hostAddress != "0.0.0.0") {
+                        dhcp.hostAddress?.let { ips.add(it) }
+                    }
+                }
+                props.routes.forEach { route ->
+                    val gw = route.gateway
+                    if (gw is Inet4Address && gw.hostAddress != "0.0.0.0") {
+                        gw.hostAddress?.let { ips.add(it) }
+                    }
+                }
+                props.linkAddresses.forEach { la ->
+                    val addr = la.address
+                    if (addr is Inet4Address && addr.isSiteLocalAddress) {
+                        val b = addr.address
+                        val host1 = "${b[0].toInt() and 0xff}.${b[1].toInt() and 0xff}.${b[2].toInt() and 0xff}.1"
+                        ips.add(host1)
+                    }
+                }
             }
         }
         runCatching {
             val wm = context.applicationContext.getSystemService(WifiManager::class.java)
             val ip = wm?.dhcpInfo?.gateway ?: 0
             if (ip != 0) {
-                return "${ip and 0xff}.${(ip ushr 8) and 0xff}.${(ip ushr 16) and 0xff}.${(ip ushr 24) and 0xff}"
+                ips.add("${ip and 0xff}.${(ip ushr 8) and 0xff}.${(ip ushr 16) and 0xff}.${(ip ushr 24) and 0xff}")
             }
         }
-        return null
+        ips.addAll(COMMON_HOTSPOT_GATEWAYS)
+        return ips.takeIf { it.isNotEmpty() }?.joinToString(",")
     }
+
+    fun wifiGatewayIp(context: Context): String? =
+        wifiGatewayCandidates(context)?.substringBefore(',')
 
     fun discoverHost(context: Context, timeoutMs: Long = 2_500L): DiscoveredRelayHost? {
         val raw = NativeBridge.relayDiscoverHostJson(
-            wifiGatewayIp(context),
+            wifiGatewayCandidates(context),
             AppSettings.relaySavedHostIp(context),
             timeoutMs,
         ) ?: return null

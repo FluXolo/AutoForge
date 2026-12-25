@@ -1,13 +1,19 @@
 package dev.caraalink
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -46,6 +52,52 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        const val ACTION_USB_PERMISSION = "io.github.fluxolo.rustaabridge.USB_PERMISSION"
+
+        private fun isSupportedCarAccessory(acc: UsbAccessory): Boolean {
+            val m = acc.manufacturer.orEmpty()
+            val model = acc.model.orEmpty()
+            return m.equals("Neusoft", ignoreCase = true) ||
+                m.equals("Carbit", ignoreCase = true) ||
+                model.contains("QDrive", ignoreCase = true) ||
+                model.contains("Carbit", ignoreCase = true)
+        }
+
+        /**
+         * Actively probes [UsbManager.getAccessoryList] for an already-attached car head unit.
+         * Covers missed `ACTION_USB_ACCESSORY_ATTACHED` intents (e.g., plugged in while app was
+         * in Pocket mode, after a Force Reset, or after an APK upgrade changed the launcher label).
+         * Returns true if a car accessory was found (either started immediately or permission asked).
+         */
+        fun probeAttachedUsbAccessory(context: Context, acceptAny: Boolean = false): Boolean {
+            val usb = context.getSystemService(UsbManager::class.java) ?: return false
+            val list = runCatching { usb.accessoryList }.getOrNull().orEmpty()
+            if (list.isEmpty()) return false
+            val acc = list.firstOrNull { isSupportedCarAccessory(it) }
+                ?: if (acceptAny) list.firstOrNull() else null
+                ?: return false
+            if (usb.hasPermission(acc)) {
+                Log.i(TAG, "probeAttachedUsbAccessory: starting session for permitted ${acc.manufacturer}/${acc.model}")
+                val svc = Intent(context, UsbLinkForegroundService::class.java)
+                    .setAction(UsbLinkForegroundService.ACTION_START_SESSION)
+                    .putExtra(UsbManager.EXTRA_ACCESSORY, acc)
+                runCatching { context.startForegroundService(svc) }
+                    .onFailure { Log.w(TAG, "startForegroundService failed during USB probe", it) }
+            } else {
+                Log.i(TAG, "probeAttachedUsbAccessory: requesting USB permission for ${acc.manufacturer}/${acc.model}")
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    0,
+                    Intent(ACTION_USB_PERMISSION).setPackage(context.packageName),
+                    flags,
+                )
+                runCatching { usb.requestPermission(acc, pi) }
+                    .onFailure { Log.w(TAG, "requestPermission failed", it) }
+            }
+            return true
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,6 +105,23 @@ class MainActivity : ComponentActivity() {
     private var minimizedForSession = false
     private var lastAttachAccessoryKey: String? = null
     private var lastAttachElapsedMs: Long = 0L
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_USB_PERMISSION) return
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            @Suppress("DEPRECATION")
+            val acc = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY)
+                ?: getSystemService(UsbManager::class.java)?.accessoryList?.firstOrNull()
+            Log.i(TAG, "USB permission result granted=$granted acc=${acc?.manufacturer}/${acc?.model}")
+            if (granted && acc != null) {
+                val svc = Intent(context, UsbLinkForegroundService::class.java)
+                    .setAction(UsbLinkForegroundService.ACTION_START_SESSION)
+                    .putExtra(UsbManager.EXTRA_ACCESSORY, acc)
+                runCatching { context.startForegroundService(svc) }
+            }
+        }
+    }
 
     private val minimizeListener: (ConnectionSnapshot) -> Unit = { snap ->
         mainHandler.post {
@@ -82,6 +151,12 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Restarted after a crash: $summary", Toast.LENGTH_LONG).show()
         }
         dev.caraalink.update.UpdateChecker.checkIfDue(this)
+        ContextCompat.registerReceiver(
+            this,
+            usbPermissionReceiver,
+            IntentFilter(ACTION_USB_PERMISSION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         maybeAutoStartOnAttach(intent, recreated = savedInstanceState != null)
         maybeStartAaTls(intent)
         val firstScreen = if (AppSettings.setupComplete(this)) Screen.HOME else Screen.SETUP
@@ -188,6 +263,16 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         lastObservedPhase = ConnectionStateHolder.snapshot.phase
         ConnectionStateHolder.addListener(minimizeListener)
+        val snap = ConnectionStateHolder.snapshot
+        if (snap.link != dev.caraalink.connection.CarLink.CABLE ||
+            (snap.phase != ConnectionPhase.ATTACHED && snap.phase != ConnectionPhase.STREAMING)
+        ) {
+            // If the phone is already plugged into a car head unit, pick it up immediately
+            // even when Android did not re-send ACTION_USB_ACCESSORY_ATTACHED.
+            if (AppSettings.deviceRole(this) != AppSettings.DeviceRole.POCKET_PHONE) {
+                probeAttachedUsbAccessory(this, acceptAny = false)
+            }
+        }
         if (AppSettings.autoSearchWireless(this) &&
             AppSettings.deviceRole(this) == AppSettings.DeviceRole.NORMAL &&
             AppSettings.wirelessMode(this) == AppSettings.WirelessMode.CARBITLINK_P2P
@@ -204,11 +289,24 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(usbPermissionReceiver) }
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         Log.i(TAG, "onNewIntent: action=${intent.action}")
         maybeAutoStartOnAttach(intent)
+        if (intent.action == Intent.ACTION_MAIN &&
+            AppSettings.deviceRole(this) != AppSettings.DeviceRole.POCKET_PHONE
+        ) {
+            val snap = ConnectionStateHolder.snapshot
+            if (snap.phase != ConnectionPhase.ATTACHED && snap.phase != ConnectionPhase.STREAMING) {
+                probeAttachedUsbAccessory(this, acceptAny = false)
+            }
+        }
         maybeStartAaTls(intent)
     }
 }

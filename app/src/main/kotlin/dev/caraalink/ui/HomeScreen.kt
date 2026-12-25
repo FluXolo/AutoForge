@@ -397,6 +397,17 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(b, style = MaterialTheme.typography.bodyLarge, color = Dash.Muted, textAlign = TextAlign.Center)
+                    if (connection.phase == ConnectionPhase.ERROR) {
+                        connection.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Dash.Amber,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
             AnimatedVisibility(visible = showStats && liveStats.isNotBlank()) {
@@ -649,10 +660,24 @@ private fun HomeActions(
                 }
             }
             AppSettings.DeviceRole.CAR_DONGLE -> {
-                GlowButton(stringResource(R.string.home_open_relay_setup), onOpenRelay)
+                GlowButton(stringResource(R.string.home_connect_usb), {
+                    val found = dev.caraalink.MainActivity.probeAttachedUsbAccessory(context, acceptAny = true)
+                    if (!found) {
+                        Toast.makeText(context, context.getString(R.string.home_usb_not_detected), Toast.LENGTH_LONG).show()
+                    }
+                })
+                Spacer(Modifier.height(4.dp))
+                DashLink(stringResource(R.string.home_open_relay_setup), onOpenRelay)
             }
             AppSettings.DeviceRole.NORMAL -> {
-                GlowButton(stringResource(R.string.home_open_relay_setup), onOpenRelay)
+                GlowButton(stringResource(R.string.home_connect_usb), {
+                    val found = dev.caraalink.MainActivity.probeAttachedUsbAccessory(context, acceptAny = true)
+                    if (!found) {
+                        Toast.makeText(context, context.getString(R.string.home_usb_not_detected), Toast.LENGTH_LONG).show()
+                    }
+                })
+                Spacer(Modifier.height(4.dp))
+                DashLink(stringResource(R.string.home_open_relay_setup), onOpenRelay)
             }
         }
         HomeState.SEARCHING, HomeState.CONNECTING -> {

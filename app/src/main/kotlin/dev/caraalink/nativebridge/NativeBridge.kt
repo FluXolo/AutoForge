@@ -208,4 +208,5 @@ object NativeBridge {
     @JvmStatic external fun relayReverseBridgeIsConnected(handle: Long): Boolean
     @JvmStatic external fun relayReverseBridgeDestroy(handle: Long)
     @JvmStatic external fun relayReverseClientRunFd(fd: Int, pin: String, aaPort: Int): Int
+    @JvmStatic external fun relayReverseClientStop()
 }
