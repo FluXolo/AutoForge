@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
             val list = runCatching { usb.accessoryList }.getOrNull().orEmpty()
             if (list.isEmpty()) return false
             val acc = list.firstOrNull { isSupportedCarAccessory(it) }
-                ?: if (acceptAny) list.firstOrNull() else null
+                ?: (if (acceptAny) list.firstOrNull() else null)
                 ?: return false
             if (usb.hasPermission(acc)) {
                 Log.i(TAG, "probeAttachedUsbAccessory: starting session for permitted ${acc.manufacturer}/${acc.model}")
