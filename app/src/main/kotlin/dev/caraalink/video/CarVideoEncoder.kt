@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.view.Surface
 
 /**
@@ -23,23 +24,26 @@ class CarVideoEncoder(
     private val onFrame: (data: ByteArray, isConfig: Boolean, isKey: Boolean) -> Unit,
     /** The session log file; some phones (vivo) cut off the app's logcat seconds after launch. */
     private val log: (String) -> Unit,
+    private val onFatalError: (() -> Unit)? = null,
 ) {
     private val thread = HandlerThread("CarVideoEncoder", Process.THREAD_PRIORITY_URGENT_DISPLAY).also { it.start() }
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     lateinit var inputSurface: Surface
         private set
     @Volatile private var released = false
+    @Volatile private var lastKeyRequestElapsedMs = 0L
 
     fun start() {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            // CarbitLink's values: a keyframe every 3 s, and repeats only on a screen static for 100 ms.
-            // Repeating every frame interval can slip copies between AA's frames and overflow the pull queue.
+            // Keyframe every 2 s, and repeat only on a screen static for 100 ms.
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            // Prefer CBR so Exynos/Qualcomm hardware encoders cannot overshoot 2.5x (9+ Mbps / 150 KB IDR)
+            // and lock up embedded car USB decoders; falls back cleanly to VBR if unsupported.
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             // 1920-wide frames exceed Level 3.1. QDLink 1.9.8 switches to 4.0 there too.
@@ -72,6 +76,9 @@ class CarVideoEncoder(
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
                 log("encoder error: $e ${e.diagnosticInfo} recoverable=${e.isRecoverable} transient=${e.isTransient}")
+                if (!released && !e.isTransient) {
+                    onFatalError?.invoke()
+                }
             }
 
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
@@ -88,21 +95,31 @@ class CarVideoEncoder(
         } else {
             listOf(MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
         }
+        val bitrateModes = listOf(
+            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+            MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+        )
         var configured = false
-        for (profile in profiles) {
-            format.setInteger(MediaFormat.KEY_PROFILE, profile)
-            try {
-                codec.setCallback(callback, handler)
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                configured = true
-                break
-            } catch (_: Exception) {
-                runCatching { codec.reset() }
+        var activeModeLabel = "CBR"
+        outer@ for (mode in bitrateModes) {
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
+            activeModeLabel = if (mode == MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) "CBR" else "VBR"
+            for (profile in profiles) {
+                format.setInteger(MediaFormat.KEY_PROFILE, profile)
+                try {
+                    codec.setCallback(callback, handler)
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    configured = true
+                    break@outer
+                } catch (_: Exception) {
+                    runCatching { codec.reset() }
+                }
             }
         }
         if (!configured) {
             // Some encoders reject the baseline/level/low-latency hints; retry plain.
             log("encoder configure with hints failed, retrying plain")
+            activeModeLabel = "default"
             listOf(
                 MediaFormat.KEY_PROFILE, MediaFormat.KEY_LEVEL, MediaFormat.KEY_LOW_LATENCY,
                 MediaFormat.KEY_BITRATE_MODE, MediaFormat.KEY_MAX_B_FRAMES,
@@ -113,7 +130,7 @@ class CarVideoEncoder(
         }
         inputSurface = codec.createInputSurface()
         codec.start()
-        log("encoder started: ${codec.name} ${width}x$height ${fps}fps ${bitRate}bps highProfile=$highProfile")
+        log("encoder started: ${codec.name} ${width}x$height ${fps}fps ${bitRate}bps mode=$activeModeLabel highProfile=$highProfile")
     }
 
     fun updateBitrate(newBitRateBps: Int) {
@@ -125,6 +142,9 @@ class CarVideoEncoder(
 
     fun requestKeyFrame() {
         if (released) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastKeyRequestElapsedMs < KEY_FRAME_MIN_INTERVAL_MS) return
+        lastKeyRequestElapsedMs = now
         runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
     }
 
@@ -135,5 +155,9 @@ class CarVideoEncoder(
         runCatching { codec.release() }
         runCatching { inputSurface.release() }
         thread.quitSafely()
+    }
+
+    companion object {
+        private const val KEY_FRAME_MIN_INTERVAL_MS = 1_200L
     }
 }

@@ -1,24 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- AutoForge emblem: forged arch + anvil base + kinetic spark bolt -->
+
+    <!-- Dark precision dial track ring (automotive tachometer bezel) -->
     <path
-        android:fillColor="#22000000"
-        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z" />
-    <path
-        android:pathData="M30,72 L78,72"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="6"
+        android:pathData="M34.2,73.8 A28,28 0 1,1 73.8,73.8"
+        android:strokeColor="#38FFFFFF"
+        android:strokeWidth="4.4"
         android:strokeLineCap="round" />
+
+    <!-- Molten crimson-to-ember active speed gauge arc -->
     <path
-        android:pathData="M34,72 C34,47 74,47 74,72"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="6"
-        android:strokeLineCap="round" />
+        android:pathData="M34.2,73.8 A28,28 0 1,1 73.8,73.8"
+        android:strokeWidth="4.4"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="26"
+                android:startY="72"
+                android:endX="82"
+                android:endY="30"
+                android:type="linear">
+                <item android:color="#FFFF2A4B" android:offset="0.0" />
+                <item android:color="#FFFF5238" android:offset="0.58" />
+                <item android:color="#FFFF9248" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle drop shadow behind navigation delta -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M56.5,31 L46,48 H53.5 L51.5,60 L62,43 H54.5 Z" />
+        android:fillColor="#44000000"
+        android:pathData="M54,32.5 L71.5,72.5 L54,62.5 L36.5,72.5 Z" />
+
+    <!-- Primary forged automotive navigation chevron (metallic silver-white) -->
+    <path android:pathData="M54,30.5 L71,70.5 L54,60.5 L37,70.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="30"
+                android:endX="54"
+                android:endY="71"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE6EAF2" android:offset="0.65" />
+                <item android:color="#FFB8C1D1" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right-side machined bevel facet for crisp 3D depth -->
+    <path
+        android:fillColor="#260A0C12"
+        android:pathData="M54,30.5 L71,70.5 L54,60.5 Z" />
+
+    <!-- Molten crimson-orange forged core diamond in the base notch -->
+    <path android:pathData="M54,64.8 L61.2,72.8 L54,78.2 L46.8,72.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="64"
+                android:endX="54"
+                android:endY="79"
+                android:type="linear">
+                <item android:color="#FFFF7A3D" android:offset="0.0" />
+                <item android:color="#FFE62842" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

@@ -307,9 +307,45 @@ object AppSettings {
             (deviceRole(context) == DeviceRole.CAR_DONGLE && dongleZeroRecode(context))
 
     fun shizukuStopDelaySec(context: Context): Int =
-        prefs(context).getString("shizuku_stop_delay_sec", "5")?.toIntOrNull() ?: 5
+        prefs(context).getString("shizuku_stop_delay_sec", "180")?.toIntOrNull() ?: 180
     fun setShizukuStopDelaySec(context: Context, sec: Int) =
         prefs(context).edit().putString("shizuku_stop_delay_sec", sec.toString()).apply()
+
+    /**
+     * Unified Main Phone hybrid standby: allows a phone in NORMAL (wired) mode to ALSO
+     * accept Spare Phone BLE Auto-Pilot connections automatically whenever no USB cable is plugged in.
+     */
+    fun unifiedWirelessStandby(context: Context): Boolean =
+        prefs(context).getBoolean("unified_wireless_standby", false)
+    fun setUnifiedWirelessStandby(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("unified_wireless_standby", value).apply()
+
+    /** True if this device should listen for Spare Phone BLE Auto-Pilot beacons when not on USB cable. */
+    fun isMainPhoneWirelessReady(context: Context): Boolean {
+        val role = deviceRole(context)
+        return autoPilotEnabled(context) && autoPilotBleEnabled(context) && (
+            (role == DeviceRole.POCKET_PHONE && pocketAlwaysReady(context)) ||
+                (role == DeviceRole.NORMAL && unifiedWirelessStandby(context))
+            )
+    }
+
+    /**
+     * One-time v3.4 marathon stability migration: moves legacy aggressive 5s Shizuku stop delay to
+     * 3 minutes (keeps AA warm across quick stops/resets) and switches legacy H.264 High Profile
+     * off for rock-solid CBR stability on embedded head units (users can still re-enable anytime).
+     */
+    fun applyV34StabilityDefaultsOnce(context: Context) {
+        val p = prefs(context)
+        if (p.getBoolean("migrated_v34_stability", false)) return
+        val editor = p.edit().putBoolean("migrated_v34_stability", true)
+        if (p.getString("shizuku_stop_delay_sec", null) == "5") {
+            editor.putString("shizuku_stop_delay_sec", "180")
+        }
+        if (p.getBoolean("h264_high_profile", false)) {
+            editor.putBoolean("h264_high_profile", false)
+        }
+        editor.apply()
+    }
 
     fun autoSearchWireless(context: Context): Boolean =
         prefs(context).getBoolean("auto_search_wireless", false)

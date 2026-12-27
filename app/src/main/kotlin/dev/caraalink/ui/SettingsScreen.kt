@@ -190,10 +190,11 @@ fun SettingsScreen(
         AppSettings.DeviceRole.CAR_DONGLE -> stringResource(R.string.role_dongle_title)
     }
     val shizukuDelayLabel = when (shizukuDelaySec) {
+        5 -> stringResource(R.string.shizuku_delay_5s)
         60 -> stringResource(R.string.shizuku_delay_1m)
         300 -> stringResource(R.string.shizuku_delay_5m)
         -1 -> stringResource(R.string.shizuku_delay_never)
-        else -> stringResource(R.string.shizuku_delay_5s)
+        else -> stringResource(R.string.shizuku_delay_3m)
     }
 
     SubScreen(stringResource(R.string.settings), onBack) {
@@ -291,10 +292,11 @@ fun SettingsScreen(
                     label = stringResource(R.string.settings_shizuku_delay_title),
                     supporting = shizukuDelayLabel,
                 ) {
-                    val values = arrayOf(5, 60, 300, -1)
+                    val values = arrayOf(5, 60, 180, 300, -1)
                     val labels = arrayOf(
                         context.getString(R.string.shizuku_delay_5s),
                         context.getString(R.string.shizuku_delay_1m),
+                        context.getString(R.string.shizuku_delay_3m),
                         context.getString(R.string.shizuku_delay_5m),
                         context.getString(R.string.shizuku_delay_never),
                     )

@@ -75,7 +75,7 @@ object HeadUnitAutoStart {
         return runCatching { Shizuku.requestPermission(PERMISSION_REQUEST_CODE) }.isSuccess
     }
 
-    fun start(context: Context): Boolean {
+    fun start(context: Context, fromPrewarm: Boolean = false): Boolean {
         cancelStop()
         if (!enabled(context)) return false
         if (AndroidAutoServer.isRunning()) return true
@@ -85,14 +85,39 @@ object HeadUnitAutoStart {
             log.log("Shizuku not ready (${status(app)}) -- leaving server to driver")
             return false
         }
-        log.log("Shizuku uid=${runCatching { Shizuku.getUid() }.getOrNull()}")
+        val uid = runCatching { Shizuku.getUid() }.getOrNull()
+        log.log("Shizuku uid=$uid fromPrewarm=$fromPrewarm")
         if (startService(app, log)) return true
         if (locked(app)) {
             log.log("phone locked -- will start head unit server once unlocked")
             main.post { startAfterUnlock(app) }
             return false
         }
+        if (fromPrewarm && uid != 0) {
+            val activePkg = detectActiveUserAppPackage()
+            if (activePkg != null) {
+                log.log("BT prewarm deferred -- user actively using $activePkg (will start on USB plug-in)")
+                return false
+            }
+        }
         return startByTapping(app, log)
+    }
+
+    /** Returns the foreground user app package if the driver is actively in a non-launcher app. */
+    private fun detectActiveUserAppPackage(): String? {
+        val out = run(Cmd.focusedWindow())
+        val match = Regex("mCurrentFocus=Window\\{[^}]*\\s+u\\d+\\s+([A-Za-z0-9_.]+)/").find(out)
+            ?: Regex("mFocusedApp=ActivityRecord\\{[^}]*\\s+u\\d+\\s+([A-Za-z0-9_.]+)/").find(out)
+            ?: return null
+        val pkg = match.groupValues[1]
+        val lower = pkg.lowercase()
+        val benign = lower == AA_PACKAGE ||
+            lower == "io.github.fluxolo.rustaabridge" ||
+            lower == "com.android.systemui" ||
+            lower.contains("launcher") ||
+            lower.contains("trebuchet") ||
+            lower == "android"
+        return if (benign) null else pkg
     }
 
     /** One-tap manual start from Home or Quick Settings Tile (works even if auto-start is off). */
@@ -217,6 +242,10 @@ object HeadUnitAutoStart {
     }
 
     private fun tapStart(context: Context, log: DiagnosticLogger): Boolean {
+        if (!waitForShizuku()) {
+            log.log("tapStart aborted: Shizuku binder not ready")
+            return false
+        }
         val power = context.getSystemService(PowerManager::class.java)
         if (power?.isInteractive == false) log.log("wake -> ${run(Cmd.key(Cmd.Key.WAKEUP))}")
         log.log("dismiss keyguard -> ${run(Cmd.dismissKeyguard())}")
@@ -231,9 +260,15 @@ object HeadUnitAutoStart {
                     log.log("server became active during tap-start attempt $attempt")
                     return true
                 }
-                Thread.sleep(if (attempt == 1) 700 else 400)
+                Thread.sleep(if (attempt == 1) 350 else 250)
                 if (AndroidAutoServer.isRunning()) return true
                 val dump = dumpScreen()
+                if (dump.contains("binder haven't been received", ignoreCase = true)) {
+                    log.log("attempt $attempt: Shizuku binder still settling -- waiting 500ms")
+                    Thread.sleep(500)
+                    waitForShizuku()
+                    continue
+                }
                 val decisionJson = NativeBridge.inspectHeadUnitUiJson(dump, !menuOpened)
                 val dec = JSONObject(decisionJson)
                 aaShowing = dec.optBoolean("aaInFront", false)
@@ -248,7 +283,7 @@ object HeadUnitAutoStart {
                         reopens++
                         menuOpened = false
                         log.log("reopen AA settings ($reopens/$MAX_REOPENS) -> ${run(Cmd.openAaSettings()).take(200)}")
-                        Thread.sleep(1_500)
+                        Thread.sleep(900)
                     }
                     continue
                 }
@@ -272,6 +307,11 @@ object HeadUnitAutoStart {
                         log.log("attempt $attempt: open menu at $where -> ${run(Cmd.tap(x, y))}")
                         menuOpened = true
                     }
+                    "press_back" -> {
+                        log.log("attempt $attempt: AA is on a sub-screen/dialog -- pressing BACK to reach root menu")
+                        run(Cmd.key(Cmd.Key.BACK))
+                        menuOpened = false
+                    }
                     else -> if (!menuOpened) {
                         log.log("attempt $attempt: no menu button found -- trying menu key -> ${run(Cmd.key(Cmd.Key.MENU))}")
                         menuOpened = true
@@ -289,7 +329,7 @@ object HeadUnitAutoStart {
         } finally {
             if (aaShowing) {
                 Thread({
-                    Thread.sleep(300)
+                    Thread.sleep(250)
                     log.log("back -> ${run(Cmd.key(Cmd.Key.BACK))}")
                 }, "hu-autostart-back").start()
             }
@@ -455,6 +495,7 @@ object HeadUnitAutoStart {
         companion object {
             private const val AM = "/system/bin/am"
             private const val CMD = "/system/bin/cmd"
+            private const val DUMPSYS = "/system/bin/dumpsys"
             private const val SVC = "/system/bin/svc"
             private const val SETTINGS = "/system/bin/settings"
             private const val INPUT = "/system/bin/input"
@@ -514,7 +555,8 @@ object HeadUnitAutoStart {
                 return Cmd(listOf(CMD, "wifi", "connect-network", ssid, "wpa2", password))
             }
 
-            fun dumpUi() = Cmd(listOf(UIAUTOMATOR, "dump", DUMP_FILE))
+            fun focusedWindow() = Cmd(listOf(DUMPSYS, "window", "displays"))
+            fun dumpUi() = Cmd(listOf(UIAUTOMATOR, "dump", "--compressed", DUMP_FILE))
             fun readDump() = Cmd(listOf(CAT, DUMP_FILE))
             fun deleteDump() = Cmd(listOf(RM, "-f", DUMP_FILE))
         }

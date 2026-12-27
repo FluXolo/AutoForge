@@ -821,9 +821,14 @@ object AutoPilotWireless {
         pin: String,
     ) {
         releaseWifiRequest(app)
-        // Prefer Shizuku `cmd wifi connect-network` when available: connects silently
-        // even with screen locked in pocket (whereas WifiNetworkSpecifier fails in background).
-        if (HeadUnitAutoStart.isShizukuReady()) {
+        val isLocked = runCatching {
+            app.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true
+        }.getOrDefault(false)
+        // When screen is locked in pocket, Shizuku `cmd wifi connect-network` joins silently
+        // without any user popup (WifiNetworkSpecifier requires screen interaction on Android 11+).
+        // When unlocked, prefer WifiNetworkSpecifier first so Samsung/Pixel keeps 5G/4G cellular
+        // as the active internet route without dropping the no-internet Spare Phone Wi-Fi!
+        if (isLocked && HeadUnitAutoStart.isShizukuReady()) {
             Thread({
                 if (HeadUnitAutoStart.tryShizukuWifiConnect(app, ssid, pass)) {
                     val deadline = System.currentTimeMillis() + 8_000L
@@ -838,7 +843,7 @@ object AutoPilotWireless {
                         Thread.sleep(500L)
                     }
                     if (pocketActive.get() && reachable) {
-                        log.log("joined $ssid silently via Shizuku — starting self-healing reverse tunnel")
+                        log.log("joined $ssid silently via Shizuku (locked pocket) — starting self-healing reverse tunnel")
                         startReverseTunnelLoop(app, log, wifiNet, dongleIps, port, pin)
                         return@Thread
                     }
@@ -960,12 +965,17 @@ object AutoPilotWireless {
                 }
                 if (detachedFd < 0 || connectedIp == null) {
                     consecutiveFails++
-                    if (consecutiveFails >= 6) {
+                    if (consecutiveFails >= 12) {
                         log.log("reverse tunnel unreachable after $consecutiveFails attempts -- waiting for next offer")
                         break
                     }
+                    val waitMs = when {
+                        consecutiveFails <= 3 -> 1_000L
+                        consecutiveFails <= 7 -> 2_000L
+                        else -> 3_000L
+                    }
                     try {
-                        Thread.sleep(1_500L)
+                        Thread.sleep(waitMs)
                     } catch (_: InterruptedException) {
                         break
                     }
@@ -1025,7 +1035,7 @@ object AutoPilotWireless {
             if (pocketActive.get() && AppSettings.autoPilotBleEnabled(app)) {
                 BleAutoPilot.startActiveBleScan(app)
             }
-            if (AppSettings.pocketAlwaysReady(app) && AppSettings.autoPilotBleEnabled(app)) {
+            if (AppSettings.isMainPhoneWirelessReady(app)) {
                 BleAutoPilot.armBackgroundBleScan(app)
             }
             if (everConnected && HeadUnitAutoStart.enabled(app)) {

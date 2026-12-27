@@ -33,8 +33,9 @@ class CarWakeReceiver : BroadcastReceiver() {
         val role = AppSettings.deviceRole(app)
         val log = DiagnosticLogger(app, "car-wake")
 
-        when (role) {
-            AppSettings.DeviceRole.CAR_DONGLE -> {
+        DonglePowerWakeJobService.sync(app)
+        when {
+            role == AppSettings.DeviceRole.CAR_DONGLE -> {
                 if (!AppSettings.autoPilotEnabled(app) || !AppSettings.dongleAutoWakeOnPower(app)) return
                 when (action) {
                     Intent.ACTION_POWER_CONNECTED -> {
@@ -58,15 +59,12 @@ class CarWakeReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            AppSettings.DeviceRole.POCKET_PHONE -> {
+            AppSettings.isMainPhoneWirelessReady(app) -> {
                 if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-                    if (AppSettings.autoPilotEnabled(app) && AppSettings.pocketAlwaysReady(app)) {
-                        val armed = BleAutoPilot.armBackgroundBleScan(app)
-                        log.log("Main Phone $action -> re-armed background BLE Auto-Pilot scan=$armed")
-                    }
+                    val armed = BleAutoPilot.armBackgroundBleScan(app)
+                    log.log("Main Phone $action -> re-armed background BLE Auto-Pilot scan=$armed")
                 }
             }
-            AppSettings.DeviceRole.NORMAL -> Unit
         }
     }
 

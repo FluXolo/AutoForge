@@ -166,6 +166,14 @@ class CarSession(
                             }
                         },
                         log = logger::log,
+                        onFatalError = {
+                            main.post {
+                                if (!released && nativeHandle != 0L && !directPassthroughActive) {
+                                    logger.log("recreating video encoder after hardware codec error")
+                                    onConfigureEncoder(width, height, fps, bitRate)
+                                }
+                            }
+                        },
                     )
                     try {
                         enc.start()

@@ -313,6 +313,20 @@ struct FrameState {
     frame_requests: u64,
     pending_requests: usize,
     waiting_for_key: bool,
+    last_key_req_at: Instant,
+}
+
+impl FrameState {
+    /// Rate-limits encoder sync-frame requests to at most once every 1.5 s so a brief
+    /// USB/Wi-Fi hiccup never triggers back-to-back 150 KB IDR storms that lock up car decoders.
+    fn try_mark_key_req(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.last_key_req_at) >= Duration::from_millis(1_500) {
+            self.last_key_req_at = now;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub struct CarSession {
@@ -332,9 +346,11 @@ pub struct CarSession {
 impl CarSession {
     const MAX_PULL_QUEUE: usize = 1;
     const ENCODER_STALL_MS: u64 = 200;
-    const MAX_PUSH_LAG_MS: i64 = 80;
+    const MAX_PUSH_LAG_WIRELESS_MS: i64 = 80;
+    const MAX_PUSH_LAG_CABLE_MS: i64 = 250;
 
     pub fn new(device: DeviceInfo, callbacks: Arc<dyn CarSessionCallbacks>) -> Arc<Self> {
+        let now = Instant::now();
         Arc::new_cyclic(|weak| Self {
             self_weak: weak.clone(),
             callbacks,
@@ -345,7 +361,7 @@ impl CarSession {
             frame_state: Mutex::new(FrameState {
                 config: None,
                 last_bit_rate: -1,
-                adaptive: AdaptiveBitrate::new(8_000_000, Instant::now()),
+                adaptive: AdaptiveBitrate::new(8_000_000, now),
                 encoder_active: false,
                 encoder_w: 0,
                 encoder_h: 0,
@@ -358,6 +374,7 @@ impl CarSession {
                 frame_requests: 0,
                 pending_requests: 0,
                 waiting_for_key: true,
+                last_key_req_at: now - Duration::from_secs(10),
             }),
             transport: Mutex::new(None),
             pxc: Mutex::new(None),
@@ -615,10 +632,12 @@ impl CarSession {
         let mut clear_backlog_stream: Option<Arc<dyn MirrorStream>> = None;
         let mut write_action: Option<(Arc<dyn MirrorStream>, Vec<u8>)> = None;
         let adaptive_on = self.callbacks.adaptive_bitrate_enabled();
-        let cable_hits = if self.is_cable.load(Ordering::SeqCst) {
-            2
+        let is_cable = self.is_cable.load(Ordering::SeqCst);
+        let cable_hits = if is_cable { 2 } else { 1 };
+        let max_push_lag_ms = if is_cable {
+            Self::MAX_PUSH_LAG_CABLE_MS
         } else {
-            1
+            Self::MAX_PUSH_LAG_WIRELESS_MS
         };
         let now = Instant::now();
         {
@@ -638,7 +657,7 @@ impl CarSession {
             } else if let Some(stream) = fs.data_stream.clone() {
                 if fs.waiting_for_key && !is_key {
                     dropped_count = 1;
-                    request_key = true;
+                    request_key = fs.try_mark_key_req(now);
                 } else {
                     if fs.waiting_for_key {
                         fs.waiting_for_key = false;
@@ -655,7 +674,7 @@ impl CarSession {
                         } else if fs.pull_queue.len() >= Self::MAX_PULL_QUEUE {
                             if !is_key {
                                 fs.waiting_for_key = true;
-                                request_key = true;
+                                request_key = fs.try_mark_key_req(now);
                             } else {
                                 dropped_count = fs.pull_queue.len() as u64;
                                 fs.pull_queue.clear();
@@ -668,10 +687,10 @@ impl CarSession {
                         } else {
                             fs.pull_queue.push_back(data.to_vec());
                         }
-                    } else if stream.backlog_age_ms() > Self::MAX_PUSH_LAG_MS {
+                    } else if stream.backlog_age_ms() > max_push_lag_ms {
                         if !is_key {
                             fs.waiting_for_key = true;
-                            request_key = true;
+                            request_key = fs.try_mark_key_req(now);
                         } else {
                             clear_backlog_stream = Some(Arc::clone(&stream));
                             let (wire, slog) = Self::prepare_frame_locked(&mut fs, data);
@@ -790,9 +809,9 @@ impl MirrorHost for CarSession {
         let bit_rate = if user_br > 0 {
             user_br
         } else if config.bit_rate > 0 {
-            // Car-matched auto bitrate: 115% of what the car requested, clamped to a safe range
-            // (e.g., Geely Emgrand 3_801_600 -> 4_371_840 bps) to avoid USB/decoder write stalls.
-            ((config.bit_rate as i64 * 115) / 100).clamp(3_500_000, 6_000_000) as i32
+            // Exact car-matched auto bitrate clamped to a safe range (e.g., Geely Emgrand
+            // requests 3_801_600 bps -> kept at 3_801_600 bps) so embedded car decoders never choke.
+            config.bit_rate.clamp(3_000_000, 6_000_000)
         } else {
             6_000_000
         };
@@ -1302,7 +1321,7 @@ mod tests {
             got_br: Mutex::new(Vec::new()),
         });
         let session = CarSession::new(DeviceInfo::default(), cb.clone());
-        // Geely Emgrand requests 3_801_600 bps -> 115% = 4_371_840 bps
+        // Geely Emgrand requests 3_801_600 bps -> matched exactly at 3_801_600 bps
         session.on_capture_config(CaptureConfig {
             width: 1760,
             height: 720,
@@ -1339,7 +1358,7 @@ mod tests {
             align: 2,
         });
         assert_eq!(
-            vec![4_371_840, 6_000_000, 6_000_000],
+            vec![3_801_600, 6_000_000, 6_000_000],
             *cb.got_br.lock().unwrap()
         );
     }
@@ -1485,8 +1504,101 @@ mod tests {
         assert!(closed.load(Ordering::SeqCst));
         assert!(bytes_written.load(Ordering::SeqCst) > 0);
         assert!(
-            key_requests.load(Ordering::SeqCst) >= 2,
-            "expected backpressure keyframe requests via re-entrant MirrorHost::on_start_video"
+            key_requests.load(Ordering::SeqCst) >= 1,
+            "expected at least one keyframe request without storming"
+        );
+        assert!(
+            key_requests.load(Ordering::SeqCst) <= 5,
+            "keyframe requests must be rate-limited (got {})",
+            key_requests.load(Ordering::SeqCst)
+        );
+    }
+
+    #[test]
+    fn keyframe_request_cooldown_prevents_storm_under_sustained_lag() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct LaggingStream;
+        impl MirrorStream for LaggingStream {
+            fn local_id(&self) -> i32 {
+                1
+            }
+            fn is_closed(&self) -> bool {
+                false
+            }
+            fn write(&self, _data: &[u8]) {}
+            fn backlog_age_ms(&self) -> i64 {
+                500
+            }
+            fn clear_backlog(&self) {}
+        }
+
+        struct KeyCountCb {
+            reqs: Arc<AtomicUsize>,
+        }
+        impl CarSessionCallbacks for KeyCountCb {
+            fn log(&self, _: &str) {}
+            fn log_bytes(&self, _: &str, _: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _: &[u8]) -> String {
+                String::new()
+            }
+            fn video_bitrate_kbps(&self) -> i32 {
+                0
+            }
+            fn query_gps_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn check_network_json(&self) -> Vec<u8> {
+                Vec::new()
+            }
+            fn on_client_info(&self, _: Option<String>, _: Option<String>, _: Option<String>) {}
+            fn on_configure_encoder(&self, _: i32, _: i32, _: i32, _: i32) {}
+            fn on_request_key_frame(&self) {
+                self.reqs.fetch_add(1, Ordering::SeqCst);
+            }
+            fn on_display_touch(&self, _: i32, _: f32, _: f32) {}
+            fn on_display_redraw(&self) {}
+            fn on_close_aa(&self) {}
+            fn on_streaming(&self) {}
+            fn on_transport_closed(&self, _: &str) {}
+            fn on_mirror_frame_stats(&self, _: usize) {}
+            fn on_mirror_frame_dropped(&self, _: u64) {}
+        }
+
+        let reqs = Arc::new(AtomicUsize::new(0));
+        let session = CarSession::new(
+            DeviceInfo::default(),
+            Arc::new(KeyCountCb {
+                reqs: Arc::clone(&reqs),
+            }),
+        );
+        session.on_capture_config(CaptureConfig {
+            width: 1760,
+            height: 720,
+            want_fps: 60,
+            want_encoder: 3,
+            bit_rate: 3_801_600,
+            orientation: 0,
+            display_id: 0,
+            support_extend_protocol: 0,
+            align: 2,
+        });
+        session.mark_encoder_ready(true);
+        session.on_data_stream_open(Arc::new(LaggingStream));
+        reqs.store(0, Ordering::SeqCst);
+
+        // Feed 300 consecutive P-frames while backlog is 500ms: cooldown must cap requests to 1!
+        let pframe = [0u8, 0, 0, 1, 0x41, 0x9A];
+        for _ in 0..300 {
+            session.on_encoded_frame(&pframe, false, false);
+        }
+        assert_eq!(
+            1,
+            reqs.load(Ordering::SeqCst),
+            "cooldown must collapse 300 congested P-frames into exactly 1 keyframe request"
         );
     }
 }

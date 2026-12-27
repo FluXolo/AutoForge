@@ -45,11 +45,10 @@ class CarAALinkApplication : Application() {
         }.getOrDefault("not installed")
         logger.log("phone=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} android=${android.os.Build.VERSION.RELEASE} " +
             "sdk=${android.os.Build.VERSION.SDK_INT} androidAuto=$androidAuto")
+        dev.caraalink.settings.AppSettings.applyV34StabilityDefaultsOnce(this)
+        dev.caraalink.service.DonglePowerWakeJobService.sync(this)
         // Re-arm zero-touch OS background BLE Auto-Pilot scan on Main Phone startup.
-        if (dev.caraalink.settings.AppSettings.deviceRole(this) == dev.caraalink.settings.AppSettings.DeviceRole.POCKET_PHONE &&
-            dev.caraalink.settings.AppSettings.autoPilotEnabled(this) &&
-            dev.caraalink.settings.AppSettings.pocketAlwaysReady(this)
-        ) {
+        if (dev.caraalink.settings.AppSettings.isMainPhoneWirelessReady(this)) {
             dev.caraalink.relay.BleAutoPilot.armBackgroundBleScan(this)
         }
     }
@@ -97,6 +96,9 @@ class CarAALinkApplication : Application() {
                 BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
+                        if (!dev.caraalink.settings.AppSettings.verboseLogging(this) && isNoisyFrameworkLog(line)) {
+                            continue
+                        }
                         logger.log(line)
                     }
                 }
@@ -108,5 +110,31 @@ class CarAALinkApplication : Application() {
 
     companion object {
         private const val TAG = "CarAALinkApplication"
+        private val NOISY_LOGCAT_MARKERS = arrayOf(
+            "VRI[",
+            "Choreographer",
+            "BLASTBufferQueue",
+            "InsetsSource",
+            "InsetsController",
+            "InputMethodManager",
+            "ImeTracker",
+            "ImeFocusController",
+            "AidlBufferPool",
+            "BufferPoolAccessor",
+            "CCodecBufferChannel",
+            "ISConfig not changed",
+            "NativeCustomFrequencyManager",
+            "HWUI    :",
+            "FrameEvents",
+            "SurfaceUtils",
+            "MediaCodec: keep callback",
+        )
+
+        private fun isNoisyFrameworkLog(line: String): Boolean {
+            for (m in NOISY_LOGCAT_MARKERS) {
+                if (line.contains(m)) return true
+            }
+            return false
+        }
     }
 }

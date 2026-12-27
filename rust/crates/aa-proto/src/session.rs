@@ -916,12 +916,20 @@ impl AaSession {
             } else {
                 &[]
             };
-            self.callbacks.log(&format!(
-                "MESSAGE {} ({}B, {} frame(s))",
-                AaFraming::control_message_name(id.map(i32::from).unwrap_or(-1)),
-                body.len(),
-                message.frames
-            ));
+            let verbose = self.callbacks.verbose_logging();
+            if verbose
+                || !matches!(
+                    id,
+                    Some(AaFraming::MSG_PING_REQUEST | AaFraming::MSG_PING_RESPONSE)
+                )
+            {
+                self.callbacks.log(&format!(
+                    "MESSAGE {} ({}B, {} frame(s))",
+                    AaFraming::control_message_name(id.map(i32::from).unwrap_or(-1)),
+                    body.len(),
+                    message.frames
+                ));
+            }
 
             match id {
                 Some(AaFraming::MSG_SERVICE_DISCOVERY_REQUEST) => {
@@ -1027,7 +1035,11 @@ impl AaSession {
             &[]
         };
         let sniffing = self.callbacks.verbose_logging();
-        if ch_id != Some(AaFraming::MSG_MEDIA_DATA) || sniffing {
+        let quiet_channel = ch_id == Some(AaFraming::MSG_MEDIA_DATA)
+            || channel_id >= 10
+            || (channel_id as i32 == AaServiceDiscovery::CHANNEL_SENSOR
+                && ch_id == Some(AaFraming::MSG_SENSOR_EVENT));
+        if !quiet_channel || sniffing {
             let hex = if sniffing {
                 format!(" {}", self.callbacks.hex_preview(ch_body))
             } else {

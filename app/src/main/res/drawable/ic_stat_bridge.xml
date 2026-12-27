@@ -4,16 +4,16 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <group
-        android:scaleX="0.17"
-        android:scaleY="0.17"
-        android:translateX="-3.64"
-        android:translateY="-1.16">
-        <path
-            android:pathData="M32,102 H152 M44,102 Q92,4 140,102 M68,102 V65 M92,102 V53 M116,102 V65"
-            android:strokeColor="#FFFFFFFF"
-            android:strokeWidth="12"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-    </group>
+    <!-- AutoForge status-bar emblem: cockpit speed arc + forged navigation delta -->
+    <path
+        android:pathData="M5.6,18.4 A9,9 0 1,1 18.4,18.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,5.6 L17.1,17.2 L12,14.2 L6.9,17.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,15.8 L14.2,18.2 L12,20.0 L9.8,18.2 Z" />
 </vector>

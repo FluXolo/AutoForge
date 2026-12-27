@@ -145,7 +145,12 @@ impl<R: Read + Send, W: Write + Send> AaTlsChannel<R, W> {
             &cipher,
             None,
         );
-        if message_id != AaFraming::MSG_AV_MEDIA_ACK {
+        let noisy_tx = message_id == AaFraming::MSG_AV_MEDIA_ACK
+            || message_id == AaFraming::MSG_PING_REQUEST
+            || message_id == AaFraming::MSG_PING_RESPONSE
+            || (channel_id as i32 == AaServiceDiscovery::CHANNEL_SENSOR
+                && message_id == AaFraming::MSG_SENSOR_EVENT);
+        if !noisy_tx {
             log(&format!(
                 "TX {} on {} encrypted plain={}B cipher={}B",
                 AaFraming::control_message_name(message_id as i32),
@@ -159,7 +164,7 @@ impl<R: Read + Send, W: Write + Send> AaTlsChannel<R, W> {
         Ok(())
     }
 
-    pub fn receive_message(&self, log: &dyn Fn(&str)) -> Result<AaMessage, TlsChannelError> {
+    pub fn receive_message(&self, _log: &dyn Fn(&str)) -> Result<AaMessage, TlsChannelError> {
         let mut channel_id: Option<u8> = None;
         let mut message_type: u8 = AaFraming::MESSAGE_SPECIFIC;
         let mut frames = 0usize;
@@ -183,22 +188,10 @@ impl<R: Read + Send, W: Write + Send> AaTlsChannel<R, W> {
             };
             acc.extend_from_slice(&plain);
 
-            if frame.channel_id as i32 != AaServiceDiscovery::CHANNEL_MEDIA_SINK_VIDEO
-                && frame.channel_id as i32 != AaServiceDiscovery::CHANNEL_MEDIA_SINK_MEDIA_AUDIO
-                && frame.channel_id as i32 != AaServiceDiscovery::CHANNEL_MEDIA_SOURCE_MICROPHONE
-            {
-                log(&format!(
-                    "RX frame ch={} type={} {} size={} encrypted->{}",
-                    AaFraming::channel_name(frame.channel_id),
-                    AaFraming::frame_type_name(frame.frame_type),
-                    if frame.is_plain() {
-                        "PLAIN"
-                    } else {
-                        "ENCRYPTED"
-                    },
-                    frame.frame_size,
-                    plain.len()
-                ));
+            if frame.channel_id as i32 == AaFraming::CHANNEL_CONTROL as i32 {
+                // Only log control frames here when caller passes a verbose logger;
+                // high-level decoded control messages are logged cleanly in AaSession.
+                let _ = &plain;
             }
 
             if frame.is_last() {

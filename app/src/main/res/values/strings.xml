@@ -269,7 +269,7 @@
     <string name="adv_cat_compat">Compatibility &amp; Protocols</string>
     <string name="adv_cat_recovery">Recovery</string>
     <string name="adv_bitrate_title">Video bitrate</string>
-    <string name="adv_bitrate_auto">Auto (Match car · 3.5–6.0 Mbps)</string>
+    <string name="adv_bitrate_auto">Auto (Exact car match · CBR 3–6 Mbps)</string>
 
     <string name="autopilot_toggle_title">Auto-Pilot wireless handoff</string>
     <string name="autopilot_toggle_summary">Pairs Main &amp; Spare phones over Bluetooth + local Wi-Fi hotspot while keeping 4G/5G cellular data alive</string>
@@ -323,4 +323,7 @@
     <string name="relay_paired_logs_btn">Export This Phone\'s Logs</string>
     <string name="dongle_zero_recode_title">Zero-Recode Hardware Dongle Mode</string>
     <string name="dongle_zero_recode_summary">No screen mirroring, no local decoder or encoder — forwards raw 720p/60fps H.264 straight from your Main Phone to car USB in &lt;1 ms</string>
+    <string name="shizuku_delay_3m">After 3 minutes (Recommended)</string>
+    <string name="hybrid_standby_title">Auto-accept Spare Phone wirelessly</string>
+    <string name="hybrid_standby_summary">Keep wired USB ready AND wake automatically for your Spare Phone via BLE whenever no cable is plugged in</string>
 </resources>

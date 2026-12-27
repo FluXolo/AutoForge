@@ -36,6 +36,16 @@ class HeadUnitUiJniTest {
         val spoofDec = JSONObject(NativeBridge.inspectHeadUnitUiJson(spoofedXml, true))
         assertFalse(spoofDec.getBoolean("aaInFront"))
         assertEquals("none", spoofDec.getString("action"))
+
+        val devSubscreenXml = """
+            <hierarchy>
+                <node text="Developer settings" content-desc="" package="com.google.android.projection.gearhead" clickable="false" bounds="[140,120][700,200]" />
+                <node text="Application Mode" content-desc="" package="com.google.android.projection.gearhead" clickable="true" bounds="[40,260][1000,360]" />
+            </hierarchy>
+        """.trimIndent()
+        val backDec = JSONObject(NativeBridge.inspectHeadUnitUiJson(devSubscreenXml, false))
+        assertTrue(backDec.getBoolean("aaInFront"))
+        assertEquals("press_back", backDec.getString("action"))
     }
 
     @Test

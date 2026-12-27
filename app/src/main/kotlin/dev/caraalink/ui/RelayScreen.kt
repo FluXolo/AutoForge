@@ -82,6 +82,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
     var bleBeacon by remember { mutableStateOf(AppSettings.autoPilotBleEnabled(context)) }
     var powerWake by remember { mutableStateOf(AppSettings.dongleAutoWakeOnPower(context)) }
     var pocketAlwaysReady by remember { mutableStateOf(AppSettings.pocketAlwaysReady(context)) }
+    var unifiedStandby by remember { mutableStateOf(AppSettings.unifiedWirelessStandby(context)) }
     var wifiBand by remember { mutableStateOf(AppSettings.autoPilotWifiBand(context)) }
     var kioskDim by remember { mutableStateOf(AppSettings.dongleKioskDim(context)) }
     var pairedMainName by remember { mutableStateOf(AppSettings.donglePairedMainName(context)) }
@@ -113,7 +114,10 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
         }
         if (targetRole == AppSettings.DeviceRole.POCKET_PHONE) {
             AppSettings.setPocketAlwaysReady(context, true)
+            AppSettings.setUnifiedWirelessStandby(context, true)
             pocketAlwaysReady = true
+            unifiedStandby = true
+            dev.caraalink.service.DonglePowerWakeJobService.sync(context)
             BleAutoPilot.armBackgroundBleScan(context)
             startPocketRelayService(context)
             Toast.makeText(context, context.getString(R.string.setforget_done_pocket), Toast.LENGTH_LONG).show()
@@ -124,6 +128,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             powerWake = true
             kioskDim = true
             dongleZeroRecode = true
+            dev.caraalink.service.DonglePowerWakeJobService.sync(context)
             startDongleAutoPilotService(context)
             Toast.makeText(context, context.getString(R.string.setforget_done_dongle), Toast.LENGTH_LONG).show()
         }
@@ -200,9 +205,14 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                 selected = role == AppSettings.DeviceRole.NORMAL,
             ) {
                 if (relayState.hostRunning || relayState.autoPilotActive) stopPocketRelayService(context)
-                BleAutoPilot.disarmBackgroundBleScan(context)
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.NORMAL)
                 role = AppSettings.DeviceRole.NORMAL
+                dev.caraalink.service.DonglePowerWakeJobService.sync(context)
+                if (AppSettings.isMainPhoneWirelessReady(context)) {
+                    BleAutoPilot.armBackgroundBleScan(context)
+                } else {
+                    BleAutoPilot.disarmBackgroundBleScan(context)
+                }
                 checkTick++
             }
 
@@ -214,6 +224,10 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             ) {
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.POCKET_PHONE)
                 role = AppSettings.DeviceRole.POCKET_PHONE
+                dev.caraalink.service.DonglePowerWakeJobService.sync(context)
+                if (AppSettings.isMainPhoneWirelessReady(context)) {
+                    BleAutoPilot.armBackgroundBleScan(context)
+                }
                 checkTick++
             }
 
@@ -227,7 +241,39 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                 BleAutoPilot.disarmBackgroundBleScan(context)
                 AppSettings.setDeviceRole(context, AppSettings.DeviceRole.CAR_DONGLE)
                 role = AppSettings.DeviceRole.CAR_DONGLE
+                dev.caraalink.service.DonglePowerWakeJobService.sync(context)
                 checkTick++
+            }
+
+            AnimatedVisibility(visible = role == AppSettings.DeviceRole.NORMAL) {
+                RelayTileCard {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.hybrid_standby_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(stringResource(R.string.hybrid_standby_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = unifiedStandby,
+                            onCheckedChange = { on ->
+                                AppSettings.setUnifiedWirelessStandby(context, on)
+                                unifiedStandby = on
+                                if (on) {
+                                    AppSettings.setAutoPilotEnabled(context, true)
+                                    AppSettings.setAutoPilotBleEnabled(context, true)
+                                    BleAutoPilot.armBackgroundBleScan(context)
+                                } else {
+                                    BleAutoPilot.disarmBackgroundBleScan(context)
+                                }
+                                checkTick++
+                            },
+                        )
+                    }
+                }
             }
 
             if (role != AppSettings.DeviceRole.NORMAL) {
@@ -458,6 +504,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 onCheckedChange = { on ->
                                     AppSettings.setDongleAutoWakeOnPower(context, on)
                                     powerWake = on
+                                    dev.caraalink.service.DonglePowerWakeJobService.sync(context)
                                     checkTick++
                                 },
                             )

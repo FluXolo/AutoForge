@@ -432,6 +432,7 @@ struct QdState {
     parameter_sets: Option<Vec<u8>>,
     sps_needed: bool,
     waiting_for_key: bool,
+    json_heartbeats_rx: usize,
 }
 
 struct QdVideoStream {
@@ -487,6 +488,7 @@ pub struct QdTransport {
     last_read_at_ms: AtomicI64,
     reads: AtomicUsize,
     write_since_ms: AtomicI64,
+    last_key_req_ms: AtomicI64,
     queue: Mutex<QdQueue>,
     queue_cv: Condvar,
     state: Mutex<QdState>,
@@ -517,6 +519,8 @@ impl QdTransport {
     const STUCK_TALKING_CLOSE_MS: i64 = 20_000;
     const CAR_TALKING_MS: i64 = 5_000;
     const HANDSHAKE_MS: i64 = 12_000;
+    const KEY_REQ_COOLDOWN_MS: i64 = 1_500;
+    const MAX_QUEUED_VIDEO_FRAMES: usize = 8;
 
     pub fn new(
         reader: Option<Box<dyn Read + Send>>,
@@ -565,6 +569,7 @@ impl QdTransport {
             last_read_at_ms: AtomicI64::new(now),
             reads: AtomicUsize::new(0),
             write_since_ms: AtomicI64::new(0),
+            last_key_req_ms: AtomicI64::new(0),
             queue: Mutex::new(QdQueue {
                 items: VecDeque::new(),
                 backlog_bytes: 0,
@@ -596,6 +601,7 @@ impl QdTransport {
                 parameter_sets: None,
                 sps_needed: true,
                 waiting_for_key: false,
+                json_heartbeats_rx: 0,
             }),
             display,
             host,
@@ -644,12 +650,11 @@ impl QdTransport {
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if video {
-                // Keep video queue bounded to 4 items (~66ms at 60fps). If we overflow,
-                // flush stale video frames cleanly (preserving all control frames) and wait
-                // for a fresh SPS/PPS+IDR so the car decoder never gets corrupted P-frames.
-                const MAX_QUEUED_VIDEO_FRAMES: usize = 4;
+                // Keep video queue bounded to 8 items (~100ms headroom including SPS+IDR pairs).
+                // On overflow, flush stale video frames cleanly (preserving all control frames)
+                // and wait for a fresh SPS/PPS+IDR so the car decoder never gets corrupted P-frames.
                 let video_count = q.items.iter().filter(|i| i.video).count();
-                if video_count >= MAX_QUEUED_VIDEO_FRAMES {
+                if video_count >= Self::MAX_QUEUED_VIDEO_FRAMES {
                     if !is_key_or_config {
                         q.items.retain(|item| !item.video);
                         q.backlog_bytes = q.items.iter().map(|i| i.bytes.len()).sum();
@@ -677,12 +682,23 @@ impl QdTransport {
                     self.queue_cv.notify_one();
                 }
             } else {
+                // Priority lane: insert control frames (HEARTBEAT, WHITELIST_ON, VIDEO_CTRL, BT_RESULT)
+                // ahead of all queued video frames (preserving FIFO among control frames) so car
+                // heartbeats are never starved during a video burst.
                 q.backlog_bytes += frame.len();
-                q.items.push_back(QdQueued {
-                    bytes: frame,
-                    video: false,
-                    at: Instant::now(),
-                });
+                let insert_at = q
+                    .items
+                    .iter()
+                    .position(|i| i.video)
+                    .unwrap_or(q.items.len());
+                q.items.insert(
+                    insert_at,
+                    QdQueued {
+                        bytes: frame,
+                        video: false,
+                        at: Instant::now(),
+                    },
+                );
                 self.queue_cv.notify_one();
             }
         }
@@ -695,7 +711,16 @@ impl QdTransport {
                 }
             }
             if !is_key_or_config {
-                self.host.on_start_video();
+                let now = now_millis();
+                let prev = self.last_key_req_ms.load(Ordering::SeqCst);
+                if now.saturating_sub(prev) >= Self::KEY_REQ_COOLDOWN_MS
+                    && self
+                        .last_key_req_ms
+                        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    self.host.on_start_video();
+                }
             }
         }
     }
@@ -887,8 +912,24 @@ impl QdTransport {
         }
         if payload_format == QdFrames::FORMAT_JSON {
             let text = String::from_utf8_lossy(payload);
-            (self.log)(&format!("QD RX type={msg_type}: {text}"));
-            if let Ok(val) = serde_json::from_str::<Value>(&text) {
+            let parsed = serde_json::from_str::<Value>(&text).ok();
+            let is_hb = msg_type == QdFrames::TYPE_CMD
+                && parsed
+                    .as_ref()
+                    .and_then(|v| v.get("CMD"))
+                    .and_then(|v| v.as_str())
+                    == Some("HEARTBEAT");
+            let should_log = if is_hb {
+                let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.json_heartbeats_rx += 1;
+                s.json_heartbeats_rx <= 2
+            } else {
+                true
+            };
+            if should_log {
+                (self.log)(&format!("QD RX type={msg_type}: {text}"));
+            }
+            if let Some(val) = parsed {
                 if msg_type == QdFrames::TYPE_CMD {
                     self.on_command(&val);
                 } else if msg_type == QdFrames::TYPE_APP {
@@ -2179,14 +2220,16 @@ mod tests {
         );
 
         qd.enqueue(vec![1; 10], false); // control frame
-        for i in 0..6u8 {
+        for i in 0..10u8 {
             qd.enqueue_video(vec![i; 20], true, false); // non-key P-frames
         }
         // Overflow flushes stale video frames cleanly, keeps control frame, and waits for IDR.
         {
             let q = qd.queue.lock().unwrap();
             assert_eq!(1, q.items.iter().filter(|i| !i.video).count());
-            assert!(q.items.iter().filter(|i| i.video).count() <= 4);
+            assert!(
+                q.items.iter().filter(|i| i.video).count() <= QdTransport::MAX_QUEUED_VIDEO_FRAMES
+            );
         }
         assert!(qd.state.lock().unwrap().sps_needed);
         assert!(qd.state.lock().unwrap().waiting_for_key);
@@ -2196,6 +2239,32 @@ mod tests {
         let q = qd.queue.lock().unwrap();
         assert_eq!(1, q.items.iter().filter(|i| !i.video).count());
         assert!(q.items.iter().any(|i| i.video && i.bytes[0] == 99));
+    }
+
+    #[test]
+    fn control_frames_jump_ahead_of_queued_video_frames() {
+        let host = Arc::new(FakeMirrorHost::default());
+        let qd = QdTransport::new_wifi(
+            None,
+            None,
+            PhoneDisplayInfo::default(),
+            Arc::clone(&host) as Arc<dyn MirrorHost>,
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+            Box::new(|_| {}),
+        );
+
+        qd.enqueue_video(vec![0xA1; 32], true, false);
+        qd.enqueue_video(vec![0xA2; 32], true, false);
+        qd.enqueue(vec![0xC1; 16], false);
+        qd.enqueue(vec![0xC2; 16], false);
+
+        let q = qd.queue.lock().unwrap();
+        let tags: Vec<(bool, u8)> = q.items.iter().map(|i| (i.video, i.bytes[0])).collect();
+        assert_eq!(
+            vec![(false, 0xC1), (false, 0xC2), (true, 0xA1), (true, 0xA2)],
+            tags
+        );
     }
 
     #[test]
@@ -2311,7 +2380,10 @@ mod tests {
                 .iter()
                 .filter(|x| x.video)
                 .count();
-            assert!(vq <= 5, "video queue grew unbounded: {vq}");
+            assert!(
+                vq <= QdTransport::MAX_QUEUED_VIDEO_FRAMES + 1,
+                "video queue grew unbounded: {vq}"
+            );
         }
         qd.stop("stopped by user");
         assert!(*written.lock().unwrap() > 0);

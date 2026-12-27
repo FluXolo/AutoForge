@@ -77,6 +77,8 @@ object BleAutoPilot {
     @Volatile private var activeScanner: BluetoothLeScanner? = null
     @Volatile private var activeScanCallback: ScanCallback? = null
     private val gattBusy = AtomicBoolean(false)
+    private val gattHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var gattTimeoutRunnable: Runnable? = null
     private val recentBeacons = ConcurrentHashMap<String, Long>()
 
     fun isBeaconRunning(): Boolean = beaconRunning.get()
@@ -305,10 +307,7 @@ object BleAutoPilot {
      */
     fun armBackgroundBleScan(context: Context): Boolean {
         val app = context.applicationContext
-        if (AppSettings.deviceRole(app) != AppSettings.DeviceRole.POCKET_PHONE ||
-            !AppSettings.autoPilotEnabled(app) ||
-            !AppSettings.autoPilotBleEnabled(app)
-        ) {
+        if (!AppSettings.isMainPhoneWirelessReady(app)) {
             disarmBackgroundBleScan(app)
             return false
         }
@@ -394,8 +393,8 @@ object BleAutoPilot {
 
     fun handleScanResult(context: Context, result: ScanResult) {
         val app = context.applicationContext
-        if (AppSettings.deviceRole(app) != AppSettings.DeviceRole.POCKET_PHONE) return
-        if (!AppSettings.autoPilotEnabled(app) || !AppSettings.autoPilotBleEnabled(app)) return
+        if (!AppSettings.isMainPhoneWirelessReady(app)) return
+        if (dev.caraalink.connection.ConnectionStateHolder.snapshot.link == dev.caraalink.connection.CarLink.CABLE) return
         if (RelayStateHolder.state.clientConnected) return
 
         val serviceData = result.scanRecord?.getServiceData(BLE_ADV_SERVICE_UUID) ?: return
@@ -429,15 +428,22 @@ object BleAutoPilot {
         localPin: String,
         localPinHash: String,
     ) {
+        val releaseGatt: (BluetoothGatt?) -> Unit = { g ->
+            gattTimeoutRunnable?.let { gattHandler.removeCallbacks(it) }
+            gattTimeoutRunnable = null
+            runCatching { g?.disconnect() }
+            runCatching { g?.close() }
+            gattBusy.set(false)
+        }
+        var activeGatt: BluetoothGatt? = null
         val cb = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                    if (!runCatching { gatt.requestMtu(256) }.getOrDefault(false)) {
+                    if (!runCatching { gatt.requestMtu(512) }.getOrDefault(false)) {
                         gatt.discoverServices()
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                    runCatching { gatt.close() }
-                    gattBusy.set(false)
+                    releaseGatt(gatt)
                 }
             }
 
@@ -447,20 +453,17 @@ object BleAutoPilot {
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    runCatching { gatt.close() }
-                    gattBusy.set(false)
+                    releaseGatt(gatt)
                     return
                 }
                 val ch = gatt.getService(BLE_GATT_SERVICE_UUID)?.getCharacteristic(BLE_GATT_OFFER_CHAR_UUID)
                 if (ch == null) {
                     log.log("BLE GATT offer characteristic not found on ${device.address}")
-                    runCatching { gatt.close() }
-                    gattBusy.set(false)
+                    releaseGatt(gatt)
                     return
                 }
                 if (!runCatching { gatt.readCharacteristic(ch) }.getOrDefault(false)) {
-                    runCatching { gatt.close() }
-                    gattBusy.set(false)
+                    releaseGatt(gatt)
                 }
             }
 
@@ -486,9 +489,7 @@ object BleAutoPilot {
             }
 
             private fun handleOfferBytes(gatt: BluetoothGatt, status: Int, bytes: ByteArray?) {
-                runCatching { gatt.disconnect() }
-                runCatching { gatt.close() }
-                gattBusy.set(false)
+                releaseGatt(gatt)
                 if (status != BluetoothGatt.GATT_SUCCESS || bytes == null || bytes.isEmpty()) {
                     log.log("BLE GATT offer read failed status=$status")
                     return
@@ -523,8 +524,16 @@ object BleAutoPilot {
         val gatt = runCatching {
             device.connectGatt(app, false, cb, BluetoothDevice.TRANSPORT_LE)
         }.getOrNull()
+        activeGatt = gatt
         if (gatt == null) {
             gattBusy.set(false)
+        } else {
+            val timeout = Runnable {
+                log.log("BLE GATT handoff timed out after 6s -- releasing lock")
+                releaseGatt(activeGatt)
+            }
+            gattTimeoutRunnable = timeout
+            gattHandler.postDelayed(timeout, 6_000L)
         }
     }
 }

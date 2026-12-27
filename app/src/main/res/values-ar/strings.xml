@@ -264,7 +264,7 @@
     <string name="adv_cat_compat">التوافق والبروتوكولات</string>
     <string name="adv_cat_recovery">الاستعادة</string>
     <string name="adv_bitrate_title">معدل البت للفيديو</string>
-    <string name="adv_bitrate_auto">تلقائي (مطابقة السيارة · 3.5–6.0 ميجابت)</string>
+    <string name="adv_bitrate_auto">تلقائي (مطابقة السيارة · CBR 3–6 ميجابت)</string>
 
     <string name="autopilot_toggle_title">التبديل اللاسلكي التلقائي (Auto-Pilot)</string>
     <string name="autopilot_toggle_summary">يربط الهاتف الرئيسي والاحتياطي تلقائيًا عبر البلوتوث وواي فاي محلي مع إبقاء بيانات 4G/5G تعمل</string>
@@ -318,4 +318,7 @@
     <string name="relay_paired_logs_btn">تصدير سجلات هذا الهاتف</string>
     <string name="dongle_zero_recode_title">وضع قطعة الربط المباشر (بدون إعادة ترميز)</string>
     <string name="dongle_zero_recode_summary">بدون عكس شاشة أو فك/إعادة ترميز على الهاتف الاحتياطي — يمرّر فيديو 720p/60fps مباشرة من الهاتف الرئيسي إلى USB السيارة بأقل من 1 مللي ثانية</string>
+    <string name="shizuku_delay_3m">بعد 3 دقائق (موصى به)</string>
+    <string name="hybrid_standby_title">قبول الهاتف الاحتياطي لاسلكيًا تلقائيًا</string>
+    <string name="hybrid_standby_summary">يُبقي الكابل السلكي جاهزًا ويستيقظ تلقائيًا للربط مع الهاتف الاحتياطي عبر BLE عند عدم توصيل كابل</string>
 </resources>

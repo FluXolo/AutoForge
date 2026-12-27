@@ -49,6 +49,7 @@ class UsbLinkForegroundService : Service() {
     private var session: CarSession? = null
     private var pendingAccessory: UsbAccessory? = null
     private var detachStopRunnable: Runnable? = null
+    private var detachReprobeRunnable: Runnable? = null
     private var powerLostRunnable: Runnable? = null
     // Confirmed from real logs (chatgpt-status.md "EIO" findings): the
     // Mirror transport dies with "read failed: EIO" after sustained use,
@@ -122,13 +123,64 @@ class UsbLinkForegroundService : Service() {
             }
             dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this@UsbLinkForegroundService)
             detachStopRunnable?.let { handler.removeCallbacks(it) }
+            detachReprobeRunnable?.let { handler.removeCallbacks(it) }
+            // Actively poll UsbManager.accessoryList every 1.5s during the 30s grace window:
+            // if the car head unit bounces USB while the phone is locked, Android often skips
+            // re-delivering USB_ACCESSORY_ATTACHED — polling re-attaches silently with zero taps!
+            val reprobe = object : Runnable {
+                override fun run() {
+                    if (stopping || session != null) {
+                        detachReprobeRunnable = null
+                        return
+                    }
+                    val usb = getSystemService(UsbManager::class.java)
+                    val acc = runCatching { usb?.accessoryList }.getOrNull()?.firstOrNull()
+                    if (acc != null && usb?.hasPermission(acc) == true) {
+                        Log.i(TAG, "detachReprobe: car USB re-enumerated silently (${acc.manufacturer}/${acc.model}) -> auto-resuming!")
+                        detachReprobeRunnable = null
+                        detachStopRunnable?.let { handler.removeCallbacks(it) }
+                        detachStopRunnable = null
+                        pendingAccessory = acc
+                        lastCableAccessoryKey = "${acc.manufacturer}:${acc.model}:${acc.version}"
+                        lastCableAttachElapsedMs = android.os.SystemClock.elapsedRealtime()
+                        beginSession(acc, fresh = false)
+                        return
+                    }
+                    handler.postDelayed(this, 1_500L)
+                }
+            }
+            detachReprobeRunnable = reprobe
+            handler.postDelayed(reprobe, 1_500L)
             val runnable = Runnable {
                 Log.i(TAG, "detachStopRunnable: still unplugged after 30s, stopping")
+                detachReprobeRunnable?.let { handler.removeCallbacks(it) }
+                detachReprobeRunnable = null
                 stopping = true
                 stopSelfCleanly()
             }
             detachStopRunnable = runnable
             handler.postDelayed(runnable, 30_000L)
+        }
+    }
+
+    // Dynamic USB power receiver for Spare Phone (Android 8+ restricts manifest-only power broadcasts).
+    private val dynamicPowerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (AppSettings.deviceRole(this@UsbLinkForegroundService) != AppSettings.DeviceRole.CAR_DONGLE) return
+            if (!AppSettings.autoPilotEnabled(this@UsbLinkForegroundService) ||
+                !AppSettings.dongleAutoWakeOnPower(this@UsbLinkForegroundService)
+            ) return
+            when (intent.action) {
+                Intent.ACTION_POWER_CONNECTED -> {
+                    powerLostRunnable?.let { handler.removeCallbacks(it) }
+                    powerLostRunnable = null
+                    dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this@UsbLinkForegroundService)
+                    runCatching { MainActivity.probeAttachedUsbAccessory(this@UsbLinkForegroundService, acceptAny = false) }
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    onStartCommand(Intent(ACTION_CAR_POWER_LOST), 0, 0)
+                }
+            }
         }
     }
 
@@ -159,9 +211,19 @@ class UsbLinkForegroundService : Service() {
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(detachReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(
+                dynamicPowerReceiver,
+                IntentFilter(Intent.ACTION_POWER_CONNECTED).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) },
+                Context.RECEIVER_NOT_EXPORTED,
+            )
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(detachReceiver, filter)
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(
+                dynamicPowerReceiver,
+                IntentFilter(Intent.ACTION_POWER_CONNECTED).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) },
+            )
         }
     }
 
@@ -230,7 +292,7 @@ class UsbLinkForegroundService : Service() {
                 Log.i(TAG, "onStartCommand: ACTION_PREWARM_AA")
                 startForegroundWithMic(wireless = false, needMic = false)
                 Thread({
-                    runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this) }
+                    runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this, fromPrewarm = true) }
                     handler.post {
                         if (session == null && !pocketRelayMode && !wirelessQdMode) {
                             stopSelfCleanly()
@@ -287,6 +349,8 @@ class UsbLinkForegroundService : Service() {
         closeWireless(disconnect = true)
         detachStopRunnable?.let { handler.removeCallbacks(it) }
         detachStopRunnable = null
+        detachReprobeRunnable?.let { handler.removeCallbacks(it) }
+        detachReprobeRunnable = null
         // A fresh connect request from outside (user action, accessory
         // attach) -- not an internal transport-failure retry -- so the
         // backoff/stop state from any earlier reconnect attempt no longer
@@ -315,12 +379,20 @@ class UsbLinkForegroundService : Service() {
             if (AppSettings.deviceRole(this) == AppSettings.DeviceRole.CAR_DONGLE &&
                 AppSettings.autoPilotEnabled(this)
             ) {
-                // On 2.4 GHz-only spare phones already connected to a Wi-Fi hotspot, let CarSession
-                // check Classic Hotspot Relay first before spinning up a competing LocalOnlyHotspot.
-                val preferExistingWifiFirst = !dev.caraalink.relay.RelayManager.is5GHzSupported(this) &&
+                // On 2.4 GHz-only spare phones connected to Wi-Fi (e.g., home Wi-Fi in driveway vs
+                // Main Phone hotspot), do a quick 600ms probe: only skip Auto-Pilot if a live Classic
+                // Relay host actually answers on that Wi-Fi!
+                val has24Wifi = !dev.caraalink.relay.RelayManager.is5GHzSupported(this) &&
                     dev.caraalink.relay.RelayManager.findWifiNetwork(this) != null
-                if (!preferExistingWifiFirst) {
+                if (!has24Wifi) {
                     dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+                } else {
+                    Thread({
+                        val host = dev.caraalink.relay.RelayManager.discoverHost(this, 600L)
+                        if (host == null && !stopping && session != null) {
+                            dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(this)
+                        }
+                    }, "Dongle-wifi-check").start()
                 }
             }
             begin(accessory)
@@ -383,7 +455,10 @@ class UsbLinkForegroundService : Service() {
         dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
         detachStopRunnable?.let { handler.removeCallbacks(it) }
         detachStopRunnable = null
+        detachReprobeRunnable?.let { handler.removeCallbacks(it) }
+        detachReprobeRunnable = null
         runCatching { unregisterReceiver(detachReceiver) }
+        runCatching { unregisterReceiver(dynamicPowerReceiver) }
         runCatching { unregisterReceiver(screenReceiver) }
         releaseWakeLock()
         super.onDestroy()

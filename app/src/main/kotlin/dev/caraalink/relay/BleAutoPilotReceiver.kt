@@ -21,8 +21,9 @@ class BleAutoPilotReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_BLE_BEACON_FOUND) return
         val app = context.applicationContext
-        if (AppSettings.deviceRole(app) != AppSettings.DeviceRole.POCKET_PHONE) return
-        if (!AppSettings.autoPilotEnabled(app) || !AppSettings.autoPilotBleEnabled(app)) return
+        if (!AppSettings.isMainPhoneWirelessReady(app)) return
+        // Wired USB cable always wins; never wake wireless while plugged into car USB.
+        if (dev.caraalink.connection.ConnectionStateHolder.snapshot.link == dev.caraalink.connection.CarLink.CABLE) return
         // Never wake or process BLE beacons while already streaming to a connected car dongle!
         if (RelayStateHolder.state.clientConnected) return
 

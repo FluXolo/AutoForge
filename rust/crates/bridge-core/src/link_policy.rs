@@ -3,7 +3,7 @@
 use crate::connection_state::{CarLink, ConnectionPhase, ConnectionSnapshot, WirelessPhase};
 
 pub const MAX_CARBIT_RECONNECT_ATTEMPTS: i32 = 4;
-pub const QD_RECONNECT_DELAYS_MS: [i64; 5] = [6_000, 6_000, 10_000, 30_000, 60_000];
+pub const QD_RECONNECT_DELAYS_MS: [i64; 5] = [1_500, 3_000, 5_000, 10_000, 15_000];
 
 pub fn should_stop_on_error(previous: ConnectionPhase, snapshot: &ConnectionSnapshot) -> bool {
     snapshot.phase == ConnectionPhase::Error
@@ -89,12 +89,12 @@ mod tests {
         assert!(is_transport_io_failure("watchdog: silent"));
         assert!(!is_transport_io_failure("stopped by user"));
 
-        assert_eq!(6_000, qd_reconnect_delay_ms(1));
-        assert_eq!(6_000, qd_reconnect_delay_ms(2));
-        assert_eq!(10_000, qd_reconnect_delay_ms(3));
-        assert_eq!(30_000, qd_reconnect_delay_ms(4));
-        assert_eq!(60_000, qd_reconnect_delay_ms(5));
-        assert_eq!(60_000, qd_reconnect_delay_ms(99));
+        assert_eq!(1_500, qd_reconnect_delay_ms(1));
+        assert_eq!(3_000, qd_reconnect_delay_ms(2));
+        assert_eq!(5_000, qd_reconnect_delay_ms(3));
+        assert_eq!(10_000, qd_reconnect_delay_ms(4));
+        assert_eq!(15_000, qd_reconnect_delay_ms(5));
+        assert_eq!(15_000, qd_reconnect_delay_ms(99));
 
         assert_eq!(Some(2_000), carbit_reconnect_delay_ms(1));
         assert_eq!(Some(4_000), carbit_reconnect_delay_ms(2));

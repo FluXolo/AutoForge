@@ -221,6 +221,19 @@ pub fn overflow_button(nodes: &[UiNode], guess_by_position: bool) -> Option<&UiN
         .max_by_key(|n| n.right)
 }
 
+fn is_aa_subscreen_or_dialog(aa_labels: &[String]) -> bool {
+    aa_labels.iter().any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower == "developer settings"
+            || lower == "application mode"
+            || lower == "audio codec"
+            || lower == "video resolution"
+            || lower == "cancel"
+            || lower == "clear all data"
+            || lower == "force debug logging"
+    })
+}
+
 pub fn inspect_head_unit_ui(xml: &str, guess_by_position: bool) -> HeadUnitUiDecision {
     let nodes = parse_nodes(xml);
     let in_front = aa_in_front(&nodes);
@@ -294,6 +307,19 @@ pub fn inspect_head_unit_ui(xml: &str, guess_by_position: bool) -> HeadUnitUiDec
                 aa_labels,
             };
         }
+    }
+
+    if is_aa_subscreen_or_dialog(&aa_labels) {
+        return HeadUnitUiDecision {
+            aa_in_front: true,
+            node_count: nodes.len(),
+            action: "press_back".to_string(),
+            tap_x: 0,
+            tap_y: 0,
+            tap_where: String::new(),
+            seen_packages,
+            aa_labels,
+        };
     }
 
     HeadUnitUiDecision {
@@ -377,5 +403,18 @@ mod tests {
         assert!(!valid_point(-1, 10));
         assert!(!valid_point(20_001, 10));
         assert!(valid_point(1010, 150));
+    }
+
+    #[test]
+    fn presses_back_on_developer_settings_subscreen() {
+        let xml = r#"
+        <hierarchy>
+            <node text="Developer settings" content-desc="" package="com.google.android.projection.gearhead" clickable="false" bounds="[140,120][700,200]" />
+            <node text="Application Mode" content-desc="" package="com.google.android.projection.gearhead" clickable="true" bounds="[40,260][1000,360]" />
+            <node text="Audio Codec" content-desc="" package="com.google.android.projection.gearhead" clickable="true" bounds="[40,400][1000,500]" />
+        </hierarchy>"#;
+        let d = inspect_head_unit_ui(xml, false);
+        assert!(d.aa_in_front);
+        assert_eq!("press_back", d.action);
     }
 }

@@ -52,6 +52,7 @@
         android:label="@string/app_name"
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.CarAALink">
 
         <activity
@@ -63,6 +64,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- Invisible zero-flash trampoline for car USB plug-in -->
+        <activity
+            android:name=".usb.UsbAttachTrampolineActivity"
+            android:theme="@style/Theme.CarAALink.Transparent"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
             </intent-filter>
@@ -98,6 +109,11 @@
             android:name=".service.UsbLinkForegroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone|location" />
+
+        <service
+            android:name=".service.DonglePowerWakeJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
             android:name=".aa.HeadUnitTileService"
