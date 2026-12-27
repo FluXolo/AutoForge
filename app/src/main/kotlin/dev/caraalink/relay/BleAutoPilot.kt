@@ -435,7 +435,6 @@ object BleAutoPilot {
             runCatching { g?.close() }
             gattBusy.set(false)
         }
-        var activeGatt: BluetoothGatt? = null
         val cb = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
@@ -524,13 +523,12 @@ object BleAutoPilot {
         val gatt = runCatching {
             device.connectGatt(app, false, cb, BluetoothDevice.TRANSPORT_LE)
         }.getOrNull()
-        activeGatt = gatt
         if (gatt == null) {
             gattBusy.set(false)
         } else {
             val timeout = Runnable {
                 log.log("BLE GATT handoff timed out after 6s -- releasing lock")
-                releaseGatt(activeGatt)
+                releaseGatt(gatt)
             }
             gattTimeoutRunnable = timeout
             gattHandler.postDelayed(timeout, 6_000L)

@@ -164,8 +164,9 @@ class CarSessionCableIoStressTest {
         assertEquals(1760, configuredWidth.get())
         assertEquals(720, configuredHeight.get())
         assertEquals(60, configuredFps.get())
-        // 115% of 3,801,600 = 4,371,840 bps (clamped 3.5..6.0 Mbps)
-        assertEquals(4_371_840, configuredBitrate.get())
+        // v3.4.0: Auto matches car VIDEO_ARGS 1:1 (3,801,600 bps, clamped 3.0..6.0 Mbps)
+        // so Geely QDriveLink never stalls on sustained 1-hour drives.
+        assertEquals(3_801_600, configuredBitrate.get())
 
         // Blast 120 H.264 frames (SPS/PPS + IDR + P-frames) across JNI
         val spsPps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1E, 0, 0, 0, 1, 0x68, 0xCE.toByte())
