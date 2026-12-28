@@ -108,8 +108,8 @@ object WirelessAaRfcommResponder {
                 object : WirelessAaAcceptorCallback {
                     override fun onLog(line: String) = log.log(line)
 
-                    override fun onPhoneConnected(peer: String, localPort: Int) {
-                        localAaPort = localPort
+                    override fun onPhoneConnected(peer: String, localAaPort: Int) {
+                        this@WirelessAaRfcommResponder.localAaPort = localAaPort
                         BleAutoPilot.stopBeacon(app)
                         RelayStateHolder.update {
                             it.copy(
@@ -167,7 +167,7 @@ object WirelessAaRfcommResponder {
         }
         if (!rfcommListening.compareAndSet(false, true)) return
 
-        startAcceptLoop(app, adapter, log)
+        startAcceptLoop(adapter, log)
         startPairedOutboundPoke(app, adapter, log)
     }
 
@@ -191,7 +191,7 @@ object WirelessAaRfcommResponder {
         RelayStateHolder.update { it.copy(nativeWaaActive = false) }
     }
 
-    private fun startAcceptLoop(app: Context, adapter: BluetoothAdapter, log: DiagnosticLogger) {
+    private fun startAcceptLoop(adapter: BluetoothAdapter, log: DiagnosticLogger) {
         val t = Thread({
             try {
                 val srv = runCatching {
