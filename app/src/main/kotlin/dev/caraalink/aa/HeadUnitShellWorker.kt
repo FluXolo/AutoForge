@@ -368,11 +368,12 @@ object HeadUnitShellWorker {
         var cur: AccessibilityNodeInfo? = target.node
         var depth = 0
         while (cur != null && depth < 5) {
-            if (cur.isClickable) {
-                val ok = runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            val candidate = cur
+            if (candidate.isClickable) {
+                val ok = runCatching { candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
                 if (ok) return true
             }
-            cur = cur.parent
+            cur = candidate.parent
             depth++
         }
         // Fallback: synthesize a direct touch tap at bounds center ONLY on display D!
@@ -710,7 +711,12 @@ object HeadUnitShellWorker {
             "companiondevice",
             "android.companion.ICompanionDeviceManager",
         ) as CompanionDeviceManager
-        val mine = cdm.myAssociations.filter { !it.isSelfManaged }
+        val mine = cdm.myAssociations.filter { info ->
+            val selfManaged = runCatching {
+                info.javaClass.getMethod("isSelfManaged").invoke(info) as? Boolean ?: false
+            }.getOrDefault(false)
+            !selfManaged
+        }
         return (
             mine.firstOrNull { it.deviceProfile == APP_STREAMING_ROLE }
                 ?: mine.firstOrNull { it.deviceMacAddress?.toString().equals(ASSOCIATION_ADDRESS, ignoreCase = true) }
