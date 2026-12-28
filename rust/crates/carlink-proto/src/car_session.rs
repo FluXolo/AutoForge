@@ -1074,7 +1074,9 @@ mod tests {
             v6.set_nonblocking(true).unwrap();
             let p6 = v6.local_addr().unwrap().port();
             assert!(is_listening(p6));
-            assert!(matches!(v6.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock));
+            assert!(
+                matches!(v6.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
             drop(v6);
         }
     }
