@@ -400,4 +400,110 @@
     <string name="ba_switch_failed">تعذّر التبديل بين التطبيقين عبر Shizuku</string>
     <string name="ba_credit_title">حول BetterAuto (GPL-3.0)</string>
     <string name="ba_credit_summary">بديل أندرويد أوتو مفتوح المصدر من تطوير Simone Luconi — اضغط لزيارة GitHub</string>
+
+    <!-- v3.6.0: موجه الصوت غير المضغوط عبر Shizuku -->
+    <string name="settings_cat_audio">الصوت والتوجيه غير المضغوط</string>
+    <string name="audio_route_title">مسار صوت أندرويد أوتو</string>
+    <string name="audio_route_phone_direct">مباشرة من الهاتف (بلوتوث السيارة / الافتراضي)</string>
+    <string name="audio_route_lossless_pcm">صوت PCM غير مضغوط 48 كيلوهرتز ستيريو</string>
+    <string name="audio_route_bt">عبر الجسر إلى بلوتوث السيارة A2DP</string>
+    <string name="audio_route_device">عبر الجسر بصيغة AAC-LC (سماعة الهاتف / USB)</string>
+    <string name="audio_router_title">موجه الصوت غير المضغوط عبر Shizuku</string>
+    <string name="audio_router_summary">التقاط جميع وسائط الهاتف بصيغة PCM 48 كيلوهرتز 16-بت عبر Shizuku AudioPolicy بمستوى ثابت دون تسرب صوتي أو إعادة ضغط</string>
+    <string name="audio_router_vitals_label">موجه الصوت غير المضغوط</string>
+    <string name="audio_target_title">مخرج الصوت غير المضغوط</string>
+    <string name="audio_target_auto">تلقائي للسيارة (USB / AUX / بلوتوث السيارة)</string>
+    <string name="audio_target_usb">صوت USB / سلك AUX فقط</string>
+    <string name="audio_target_bt">بلوتوث السيارة A2DP</string>
+    <string name="audio_target_system">توجيه النظام الافتراضي</string>
+    <string name="audio_include_nav_title">توجيه إرشادات الملاحة أيضًا</string>
+    <string name="audio_include_nav_summary">تضمين الأوامر الصوتية للملاحة مع الموسيقى في بث PCM 48 كيلوهرتز</string>
+
+    <!-- v3.6.0: قارئ بيانات OBD-II وأكواد الأعطال -->
+    <string name="obd_settings_row_title">بيانات OBD-II الحية وأكواد الأعطال</string>
+    <string name="obd_settings_row_summary">اتصل بقطعة ELM327 بلوتوث لعرض RPM وحرارة المحرك وضغط التيربو والبطارية وفحص/مسح الأعطال</string>
+    <string name="obd_screen_title">بيانات OBD-II</string>
+    <string name="obd_no_adapter">لم يتم اختيار قطعة ELM327</string>
+    <string name="obd_status_idle">اضغط اتصال أو جرّب الوضع التجريبي لمعاينة العدادات</string>
+    <string name="obd_connect">اتصال بـ ELM327</string>
+    <string name="obd_disconnect">قطع الاتصال</string>
+    <string name="obd_demo_btn">تجربة</string>
+    <string name="obd_section_setup">القطعة والشريط العائم</string>
+    <string name="obd_adapter_row">قطعة بلوتوث ELM327</string>
+    <string name="obd_adapter_pick_hint">اضغط لاختيار قطعة ELM327 مقترنة بالبلوتوث</string>
+    <string name="obd_pick_adapter_title">اختر قطعة ELM327 المقترنة</string>
+    <string name="obd_auto_connect_title">اتصال تلقائي عند توصيل السيارة</string>
+    <string name="obd_auto_connect_summary">تشغيل بيانات OBD-II تلقائيًا بمجرد الاتصال بشاشة السيارة</string>
+    <string name="obd_aa_overlay_title">شريط بيانات مصغّر فوق أندرويد أوتو</string>
+    <string name="obd_aa_overlay_summary">عرض RPM والحرارة والضغط والفولت أعلى شاشة السيارة دون التأثير على اللمس</string>
+    <string name="obd_section_gauges">عدادات المحرك المباشرة</string>
+    <string name="obd_gauge_rpm">دورات المحرك RPM</string>
+    <string name="obd_gauge_coolant">حرارة سائل التبريد</string>
+    <string name="obd_gauge_boost">ضغط التيربو / السحب</string>
+    <string name="obd_gauge_voltage">فولت البطارية</string>
+    <string name="obd_gauge_fuel_trim">معايرة الوقود (STFT)</string>
+    <string name="obd_gauge_load">حمل المحرك</string>
+    <string name="obd_section_dtcs">أكواد أعطال المحرك (DTC)</string>
+    <string name="obd_dtc_none">لا توجد أكواد أعطال مسجّلة</string>
+    <string name="obd_dtc_found">تم العثور على %1$d كود عطل</string>
+    <string name="obd_mil_on">لمبة فحص المحرك (MIL): مضاءة</string>
+    <string name="obd_mil_off">لمبة فحص المحرك (MIL): مطفأة</string>
+    <string name="obd_scan_dtcs_btn">فحص الأعطال</string>
+    <string name="obd_scanning">جاري الفحص…</string>
+    <string name="obd_dtc_scan_done">انتهى فحص OBD-II: %1$d كود</string>
+    <string name="obd_clear_dtcs_btn">مسح أكواد الأعطال (Mode 04)</string>
+    <string name="obd_clear_confirm_title">مسح أكواد أعطال المحرك؟</string>
+    <string name="obd_clear_confirm_body">امسح الأكواد فقط أثناء توقف السيارة مع فتح الكونتاكت وإطفاء المحرك. سيؤدي ذلك لإطفاء لمبة فحص المحرك وإعادة ضبط جاهزية الفحص.</string>
+    <string name="obd_clear_confirm_action">مسح الأكواد</string>
+    <string name="obd_clear_ok">تم مسح أكواد الأعطال بنجاح (Mode 04 ACK)</string>
+    <string name="obd_clear_fail">لم يؤكد كمبيوتر السيارة المسح — تأكد من فتح الكونتاكت وإطفاء المحرك</string>
+    <string name="obd_cockpit_standby">أضف قطعة ELM327 من الإعدادات › OBD-II</string>
+
+    <!-- v3.6.0: محاكي Wireless Android Auto القياسي عبر RFCOMM -->
+    <string name="dongle_native_waa_title">أندرويد أوتو لاسلكي قياسي (RFCOMM)</string>
+    <string name="dongle_native_waa_summary">يحاكي قطعة Wireless AA أصلية (UUID 4de17a00 · منفذ TCP 5288). اقترن بأي هاتف أندرويد أو تطبيق BetterAuto عبر البلوتوث مباشرة دون الحاجة لتثبيت تطبيق على الهاتف الرئيسي!</string>
+    <string name="dongle_native_waa_badge_on">Wireless AA قياسي</string>
+
+    <!-- v3.6.0: ملفات تعريف لكل سيارة ومنحنى السطوع التلقائي -->
+    <string name="night_mode_solar_ambient">شمسي + حساس الإضاءة (الأنفاق والغروب)</string>
+    <string name="profiles_settings_row_title">ملفات السيارات والسطوع التلقائي</string>
+    <string name="profiles_settings_row_summary">%1$d ملف محفوظ · %2$s</string>
+    <string name="profiles_screen_title">ملفات السيارات والسطوع</string>
+    <string name="profiles_cat_current">بصمة السيارة الحالية</string>
+    <string name="profiles_no_car_attached">لا توجد سيارة متصلة الآن</string>
+    <string name="profiles_fp_hint">وصّل سيارتك أو اختر بلوتوث السيارة في الإعدادات لربط الملفات تلقائيًا</string>
+    <string name="profiles_save_current_btn">حفظ الإعدادات الحالية كملف سيارة</string>
+    <string name="profiles_name_hint">مثال: جيلي إمجراند 2027</string>
+    <string name="profiles_save_dialog_title">حفظ ملف تعريف السيارة</string>
+    <string name="profiles_save_dialog_body">يحفظ معدل البت والإطارات والـ DPI والصوت غير المضغوط ونوع الواجهة ومنحنى السطوع التلقائي لهذه السيارة.</string>
+    <string name="profiles_saved_toast">تم حفظ الملف \'%1$s\'</string>
+    <string name="profiles_cat_saved">الملفات المحفوظة</string>
+    <string name="profiles_empty">لا توجد ملفات سيارات محفوظة بعد. احفظ إعداداتك الحالية أعلاه وسيطبقها AutoForge تلقائيًا عند الاتصال بتلك السيارة.</string>
+    <string name="profiles_bound_badge">مربوط تلقائيًا</string>
+    <string name="profiles_apply_btn">تطبيق</string>
+    <string name="profiles_bind_btn">ربط بالسيارة</string>
+    <string name="profiles_delete_btn">حذف</string>
+    <string name="profiles_applied_toast">تم تطبيق الملف \'%1$s\'</string>
+    <string name="profiles_bound_toast">تم ربط \'%1$s\' بهذه السيارة</string>
+    <string name="profiles_cat_brightness">منحنى السطوع والمصابيح التلقائي</string>
+    <string name="brightness_curve_title">تعتيم ليلي ناعم مضاد للتوهج</string>
+    <string name="brightness_curve_summary">يخفض سطوع شاشة السيارة تدريجيًا عند الغروب والأنفاق والقيادة الليلية</string>
+    <string name="brightness_lux_title">حساسية الإضاءة للأنفاق والغروب</string>
+    <string name="brightness_lux_low">منخفضة (15 لوكس — للأنفاق المظلمة والليل فقط)</string>
+    <string name="brightness_lux_balanced">متوازنة (25 لوكس — للأنفاق والجراجات والغروب)</string>
+    <string name="brightness_lux_high">عالية (50 لوكس — تبديل مبكر في الظل والغروب)</string>
+
+    <!-- v3.6.0: تقرير صحة الرحلة بضغطة واحدة -->
+    <string name="health_badge_title">آخر رحلة · %1$s (%2$s)</string>
+    <string name="health_badge_metrics">%1$d إطار ساقط · %2$s · ذروة %3$s</string>
+    <string name="health_badge_open">التقرير</string>
+    <string name="health_dialog_title">تقرير صحة الرحلة</string>
+    <string name="health_row_uptime">مدة الاتصال</string>
+    <string name="health_row_interface">الواجهة والصوت</string>
+    <string name="health_row_frames">الإطارات</string>
+    <string name="health_row_bitrate">استقرار معدل البت</string>
+    <string name="health_row_fps">معدل الإطارات</string>
+    <string name="health_row_reconnects">عمليات الاستعادة</string>
+    <string name="health_row_thermal">الهامش الحراري</string>
+    <string name="health_share_btn">مشاركة التقرير</string>
 </resources>

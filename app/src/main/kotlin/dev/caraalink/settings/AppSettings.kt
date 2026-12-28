@@ -14,10 +14,10 @@ object AppSettings {
 
     enum class ResolutionMode { AUTO, CUSTOM }
     enum class UsbRoleOverride { AUTO, FORCE_ACCESSORY, FORCE_HOST }
-    enum class AaAudioRoute { BT_PREFERRED, DEVICE_ONLY, PHONE_DIRECT }
+    enum class AaAudioRoute { BT_PREFERRED, DEVICE_ONLY, PHONE_DIRECT, LOSSLESS_PCM }
     enum class CarOrientation { AUTO, LANDSCAPE, PORTRAIT }
     enum class AaFillMode { FIT, FILL }
-    enum class NightModePref { AUTO_SOLAR, FOLLOW_PHONE, ALWAYS_DARK, ALWAYS_LIGHT }
+    enum class NightModePref { AUTO_SOLAR_AMBIENT, AUTO_SOLAR, FOLLOW_PHONE, ALWAYS_DARK, ALWAYS_LIGHT }
     enum class WirelessMode { QDLINK_WIFI, CARBITLINK_P2P }
     enum class DeviceRole { NORMAL, POCKET_PHONE, CAR_DONGLE }
     enum class WifiBandPref { AUTO_5GHZ, BAND_5GHZ, BAND_2GHZ }
@@ -214,10 +214,88 @@ object AppSettings {
 
     fun aaAudioRoute(context: Context): AaAudioRoute =
         when (prefs(context).getString("aa_audio_route", "phone_direct")) {
+            "lossless_pcm" -> AaAudioRoute.LOSSLESS_PCM
             "device_only" -> AaAudioRoute.DEVICE_ONLY
             "bt_preferred" -> AaAudioRoute.BT_PREFERRED
             else -> AaAudioRoute.PHONE_DIRECT
         }
+    fun setAaAudioRoute(context: Context, route: AaAudioRoute) {
+        val v = when (route) {
+            AaAudioRoute.LOSSLESS_PCM -> "lossless_pcm"
+            AaAudioRoute.DEVICE_ONLY -> "device_only"
+            AaAudioRoute.BT_PREFERRED -> "bt_preferred"
+            AaAudioRoute.PHONE_DIRECT -> "phone_direct"
+        }
+        prefs(context).edit().putString("aa_audio_route", v).apply()
+    }
+
+    /** Optional Shizuku Lossless 48 kHz PCM AudioPolicy Router (captures media apps at fixed full-scale volume). */
+    fun shizukuAudioRouter(context: Context): Boolean =
+        prefs(context).getBoolean("shizuku_audio_router", false)
+    fun setShizukuAudioRouter(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("shizuku_audio_router", value).apply()
+
+    fun shizukuAudioIncludeNav(context: Context): Boolean =
+        prefs(context).getBoolean("shizuku_audio_include_nav", true)
+    fun setShizukuAudioIncludeNav(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("shizuku_audio_include_nav", value).apply()
+
+    fun shizukuAudioOutputTarget(context: Context): dev.caraalink.audio.ShizukuAudioRouter.OutputTarget =
+        when (prefs(context).getString("shizuku_audio_output_target", "auto_car")) {
+            "usb_or_aux" -> dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.USB_OR_AUX
+            "bt_a2dp" -> dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.BLUETOOTH_A2DP
+            "system_default" -> dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.SYSTEM_DEFAULT
+            else -> dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.AUTO_CAR
+        }
+    fun setShizukuAudioOutputTarget(
+        context: Context,
+        target: dev.caraalink.audio.ShizukuAudioRouter.OutputTarget,
+    ) {
+        val v = when (target) {
+            dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.USB_OR_AUX -> "usb_or_aux"
+            dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.BLUETOOTH_A2DP -> "bt_a2dp"
+            dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.SYSTEM_DEFAULT -> "system_default"
+            dev.caraalink.audio.ShizukuAudioRouter.OutputTarget.AUTO_CAR -> "auto_car"
+        }
+        prefs(context).edit().putString("shizuku_audio_output_target", v).apply()
+    }
+
+    /** Optional ELM327 Bluetooth OBD-II telemetry & fault code reader settings. */
+    fun obdDeviceName(context: Context): String? =
+        prefs(context).getString("obd_device_name", null)?.takeIf { it.isNotBlank() }
+    fun obdDeviceAddress(context: Context): String? =
+        prefs(context).getString("obd_device_address", null)?.takeIf { it.isNotBlank() }
+    fun setObdDevice(context: Context, name: String?, address: String?) {
+        prefs(context).edit()
+            .putString("obd_device_name", name)
+            .putString("obd_device_address", address)
+            .apply()
+    }
+    fun obdAutoConnect(context: Context): Boolean =
+        prefs(context).getBoolean("obd_auto_connect", false)
+    fun setObdAutoConnect(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("obd_auto_connect", value).apply()
+    fun obdAaOverlay(context: Context): Boolean =
+        prefs(context).getBoolean("obd_aa_overlay", true)
+    fun setObdAaOverlay(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("obd_aa_overlay", value).apply()
+
+    /** Standard Wireless Android Auto Bluetooth RFCOMM responder on Spare Phone (Car Dongle). */
+    fun dongleNativeWirelessAa(context: Context): Boolean =
+        prefs(context).getBoolean("dongle_native_wireless_aa", true)
+    fun setDongleNativeWirelessAa(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("dongle_native_wireless_aa", value).apply()
+
+    /** Smooth solar + ambient anti-glare dimming curve for car displays. */
+    fun autoBrightnessCurve(context: Context): Boolean =
+        prefs(context).getBoolean("auto_brightness_curve", true)
+    fun setAutoBrightnessCurve(context: Context, value: Boolean) =
+        prefs(context).edit().putBoolean("auto_brightness_curve", value).apply()
+
+    fun ambientLuxThreshold(context: Context): Float =
+        prefs(context).getString("ambient_lux_threshold", "25")?.toFloatOrNull()?.coerceIn(5f, 200f) ?: 25f
+    fun setAmbientLuxThreshold(context: Context, lux: Float) =
+        prefs(context).edit().putString("ambient_lux_threshold", lux.toInt().toString()).apply()
 
     fun updateAutoCheck(context: Context): Boolean =
         prefs(context).getBoolean("update_auto_check", true)
@@ -228,14 +306,16 @@ object AppSettings {
         prefs(context).edit().putBoolean("bypass_driving_lock", value).apply()
 
     fun nightModePref(context: Context): NightModePref =
-        when (prefs(context).getString("night_mode_pref", "auto_solar")) {
+        when (prefs(context).getString("night_mode_pref", "auto_solar_ambient")) {
+            "auto_solar" -> NightModePref.AUTO_SOLAR
             "follow_phone" -> NightModePref.FOLLOW_PHONE
             "always_dark" -> NightModePref.ALWAYS_DARK
             "always_light" -> NightModePref.ALWAYS_LIGHT
-            else -> NightModePref.AUTO_SOLAR
+            else -> NightModePref.AUTO_SOLAR_AMBIENT
         }
     fun setNightModePref(context: Context, mode: NightModePref) {
         val v = when (mode) {
+            NightModePref.AUTO_SOLAR_AMBIENT -> "auto_solar_ambient"
             NightModePref.AUTO_SOLAR -> "auto_solar"
             NightModePref.FOLLOW_PHONE -> "follow_phone"
             NightModePref.ALWAYS_DARK -> "always_dark"

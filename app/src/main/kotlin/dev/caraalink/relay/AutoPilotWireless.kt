@@ -190,7 +190,8 @@ object AutoPilotWireless {
             BleAutoPilot.stopBeacon(app)
             return
         }
-        log.log("Classic Hotspot Relay active -- pausing LocalOnlyHotspot, BLE beacon, and BT retries to eliminate 2.4 GHz interference")
+        log.log("Classic Hotspot Relay active -- pausing LocalOnlyHotspot, BLE beacon, Wireless AA RFCOMM, and BT retries to eliminate 2.4 GHz interference")
+        WirelessAaRfcommResponder.stop()
         BleAutoPilot.stopBeacon(app)
         offerThread?.interrupt()
         offerThread = null
@@ -232,6 +233,7 @@ object AutoPilotWireless {
         val log = DiagnosticLogger(app, "autopilot-dongle")
         log.log("stopping Auto-Pilot Car Dongle mode")
 
+        WirelessAaRfcommResponder.stop()
         BleAutoPilot.stopBeacon(app)
         offerThread?.interrupt()
         offerThread = null
@@ -477,6 +479,23 @@ object AutoPilotWireless {
                     lastBeaconIps = ips
                     // Advertise AES-256-GCM BLE beacon only while waiting for Main Phone (silenced once connected!).
                     BleAutoPilot.updateBeaconIps(app, ssid, pass, ips, REVERSE_PORT, pin)
+                    // Also expose standard Wireless Android Auto RFCOMM responder (UUID 4de17a00-...)
+                    // + TCP 5288 acceptor so ANY Android phone / BetterAuto connects natively!
+                    val is5g = RelayStateHolder.state.wifiBandInfo?.contains("5 GHz", ignoreCase = true) == true
+                    val bssidHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        runCatching {
+                            val cfg = hotspotReservation?.softApConfiguration
+                            cfg?.javaClass?.getMethod("getBssid")?.invoke(cfg)?.toString()
+                        }.getOrNull()
+                    } else null
+                    WirelessAaRfcommResponder.startOrUpdate(
+                        context = app,
+                        ssid = ssid,
+                        password = pass,
+                        ipAddress = ips.first(),
+                        is5Ghz = is5g,
+                        bssidHint = bssidHint,
+                    )
                 }
                 // Re-read dynamically every cycle so picking Main Phone in UI takes effect immediately.
                 val mainAddr = AppSettings.donglePairedMainAddress(app)

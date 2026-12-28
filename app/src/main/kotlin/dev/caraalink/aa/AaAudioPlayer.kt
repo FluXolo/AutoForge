@@ -34,6 +34,14 @@ class AaAudioPlayer(
 
     companion object {
         private const val TAG = "AaAudioPlayer"
+
+        @Volatile
+        var lastUnderruns: Long = 0L
+            private set
+
+        fun resetUnderruns() {
+            lastUnderruns = 0L
+        }
     }
 
     private var codec: MediaCodec? = null
@@ -47,7 +55,7 @@ class AaAudioPlayer(
     private fun buildAudioTrack(): AudioTrack {
         val channelMask = if (channelCount >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-        val t = AudioTrack.Builder()
+        val trackBuilder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -63,7 +71,10 @@ class AaAudioPlayer(
             )
             .setBufferSizeInBytes(minBuf.coerceAtLeast(4096) * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        }
+        val t = trackBuilder.build()
         if (preview) {
             val am = context.getSystemService(AudioManager::class.java)
             val speaker = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -77,10 +88,26 @@ class AaAudioPlayer(
         } else {
             val am = context.getSystemService(AudioManager::class.java)
             val devices = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val a2dp = if (AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.BT_PREFERRED) {
+            val routePref = AppSettings.aaAudioRoute(context)
+            val usbOrAux = if (routePref == AppSettings.AaAudioRoute.LOSSLESS_PCM) {
+                devices?.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_AUX_LINE ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                }
+            } else null
+            val a2dp = if (routePref == AppSettings.AaAudioRoute.BT_PREFERRED ||
+                routePref == AppSettings.AaAudioRoute.LOSSLESS_PCM
+            ) {
                 devices?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
             } else null
             when {
+                usbOrAux != null -> {
+                    runCatching { t.preferredDevice = usbOrAux }
+                    logger.log("AA lossless audio -> USB/AUX (${usbOrAux.productName})")
+                }
                 a2dp != null -> {
                     runCatching { t.preferredDevice = a2dp }
                     logger.log("AA audio -> Bluetooth A2DP (${a2dp.productName})")
@@ -89,7 +116,7 @@ class AaAudioPlayer(
                     val speaker = devices?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     if (speaker != null) {
                         runCatching { t.preferredDevice = speaker }
-                        logger.log("AA audio -> built-in speaker (no A2DP device found/wanted)")
+                        logger.log("AA audio -> built-in speaker (no A2DP/USB device found/wanted)")
                     } else {
                         logger.log("AA audio -> default routing (no built-in speaker device found)")
                     }
@@ -151,6 +178,7 @@ class AaAudioPlayer(
                 trackStarted = true
             }
             t.write(frame, 0, frame.size)
+            lastUnderruns = runCatching { t.underrunCount.toLong() }.getOrDefault(lastUnderruns)
             return
         }
         val c = codec ?: return

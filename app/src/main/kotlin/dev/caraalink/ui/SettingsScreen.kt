@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,10 +71,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import dev.caraalink.R
+import dev.caraalink.aa.AaReconnectBus
 import dev.caraalink.aa.AaSessionProbe
+import dev.caraalink.aa.DayNightController
 import dev.caraalink.aa.HeadUnitAutoStart
 import dev.caraalink.aa.NightMode
+import dev.caraalink.audio.ShizukuAudioRouter
+import dev.caraalink.obd.ObdManager
 import dev.caraalink.settings.AppSettings
+import dev.caraalink.settings.CarProfiles
 import dev.caraalink.ui.theme.Dash
 import dev.caraalink.update.UpdateChecker
 import rikka.shizuku.Shizuku
@@ -101,6 +107,8 @@ fun SettingsScreen(
     onOpenRelay: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onOpenBetterAuto: () -> Unit,
+    onOpenObd: () -> Unit,
+    onOpenProfiles: () -> Unit,
 ) {
     val context = LocalContext.current
     var autoSearchWireless by remember { mutableStateOf(AppSettings.autoSearchWireless(context)) }
@@ -111,6 +119,12 @@ fun SettingsScreen(
     var shizukuSilentOnly by remember { mutableStateOf(AppSettings.shizukuSilentOnly(context)) }
     var shizukuDelaySec by remember { mutableIntStateOf(AppSettings.shizukuStopDelaySec(context)) }
     var projectionMode by remember { mutableStateOf(AppSettings.projectionMode(context)) }
+    var audioRoute by remember { mutableStateOf(AppSettings.aaAudioRoute(context)) }
+    var shizukuAudioRouter by remember { mutableStateOf(AppSettings.shizukuAudioRouter(context)) }
+    var audioTarget by remember { mutableStateOf(AppSettings.shizukuAudioOutputTarget(context)) }
+    var audioIncludeNav by remember { mutableStateOf(AppSettings.shizukuAudioIncludeNav(context)) }
+    val audioRouterState by ShizukuAudioRouter.state.collectAsState()
+    val obdState by ObdManager.snapshot.collectAsState()
     var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
     var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
     var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
@@ -158,6 +172,11 @@ fun SettingsScreen(
                 shizukuSilentOnly = AppSettings.shizukuSilentOnly(context)
                 shizukuDelaySec = AppSettings.shizukuStopDelaySec(context)
                 projectionMode = AppSettings.projectionMode(context)
+                audioRoute = AppSettings.aaAudioRoute(context)
+                shizukuAudioRouter = AppSettings.shizukuAudioRouter(context)
+                audioTarget = AppSettings.shizukuAudioOutputTarget(context)
+                audioIncludeNav = AppSettings.shizukuAudioIncludeNav(context)
+                nightModePref = AppSettings.nightModePref(context)
                 btAuto = AppSettings.btAutoConnectEnabled(context)
                 btName = AppSettings.btAutoConnectName(context)
                 val pm = context.getSystemService(PowerManager::class.java)
@@ -184,11 +203,25 @@ fun SettingsScreen(
     }
 
     val nightModeLabel = when (nightModePref) {
+        AppSettings.NightModePref.AUTO_SOLAR_AMBIENT -> stringResource(R.string.night_mode_solar_ambient)
         AppSettings.NightModePref.AUTO_SOLAR -> stringResource(R.string.night_mode_auto)
         AppSettings.NightModePref.FOLLOW_PHONE -> stringResource(R.string.night_mode_phone)
         AppSettings.NightModePref.ALWAYS_DARK -> stringResource(R.string.night_mode_dark)
         AppSettings.NightModePref.ALWAYS_LIGHT -> stringResource(R.string.night_mode_light)
     }
+    val audioRouteLabel = when (audioRoute) {
+        AppSettings.AaAudioRoute.LOSSLESS_PCM -> stringResource(R.string.audio_route_lossless_pcm)
+        AppSettings.AaAudioRoute.BT_PREFERRED -> stringResource(R.string.audio_route_bt)
+        AppSettings.AaAudioRoute.DEVICE_ONLY -> stringResource(R.string.audio_route_device)
+        AppSettings.AaAudioRoute.PHONE_DIRECT -> stringResource(R.string.audio_route_phone_direct)
+    }
+    val audioTargetLabel = when (audioTarget) {
+        ShizukuAudioRouter.OutputTarget.AUTO_CAR -> stringResource(R.string.audio_target_auto)
+        ShizukuAudioRouter.OutputTarget.USB_OR_AUX -> stringResource(R.string.audio_target_usb)
+        ShizukuAudioRouter.OutputTarget.BLUETOOTH_A2DP -> stringResource(R.string.audio_target_bt)
+        ShizukuAudioRouter.OutputTarget.SYSTEM_DEFAULT -> stringResource(R.string.audio_target_system)
+    }
+    val profileCount = remember(statusTick) { CarProfiles.listProfiles(context).size }
     val roleLabel = when (deviceRole) {
         AppSettings.DeviceRole.NORMAL -> stringResource(R.string.role_normal_title)
         AppSettings.DeviceRole.POCKET_PHONE -> stringResource(R.string.role_pocket_title)
@@ -365,6 +398,7 @@ fun SettingsScreen(
             ) {
                 val modes = AppSettings.NightModePref.entries
                 val labels = arrayOf(
+                    context.getString(R.string.night_mode_solar_ambient),
                     context.getString(R.string.night_mode_auto),
                     context.getString(R.string.night_mode_phone),
                     context.getString(R.string.night_mode_dark),
@@ -372,15 +406,150 @@ fun SettingsScreen(
                 )
                 AlertDialog.Builder(context)
                     .setTitle(R.string.settings_night_mode_title)
-                    .setSingleChoiceItems(labels, modes.indexOf(nightModePref)) { d, which ->
+                    .setSingleChoiceItems(labels, modes.indexOf(nightModePref).coerceAtLeast(0)) { d, which ->
                         val picked = modes[which]
                         AppSettings.setNightModePref(context, picked)
                         nightModePref = picked
+                        DayNightController.evaluateNow(context, fromLuxSensor = false)
                         NightMode.current(context)?.let { AaSessionProbe.active?.pushNightMode(it) }
                         d.dismiss()
                     }
                     .setNegativeButton(R.string.cancel, null)
                     .show()
+            }
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_car),
+                label = stringResource(R.string.profiles_settings_row_title),
+                supporting = stringResource(R.string.profiles_settings_row_summary, profileCount, nightModeLabel),
+                onClick = onOpenProfiles,
+            )
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_devices),
+                label = stringResource(R.string.obd_settings_row_title),
+                supporting = if (obdState.isLive) {
+                    obdState.compactHudText(AppSettings.betterAutoUseMph(context))
+                        .ifBlank { obdState.deviceName }
+                } else {
+                    AppSettings.obdDeviceName(context) ?: stringResource(R.string.obd_settings_row_summary)
+                },
+                onClick = onOpenObd,
+            )
+        }
+
+        // 2b. Audio & Lossless Shizuku Router
+        SettingsSectionHeader(stringResource(R.string.settings_cat_audio))
+        DashGroup {
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.audio_route_title),
+                supporting = audioRouteLabel,
+            ) {
+                val routes = listOf(
+                    AppSettings.AaAudioRoute.PHONE_DIRECT,
+                    AppSettings.AaAudioRoute.LOSSLESS_PCM,
+                    AppSettings.AaAudioRoute.BT_PREFERRED,
+                    AppSettings.AaAudioRoute.DEVICE_ONLY,
+                )
+                val labels = arrayOf(
+                    context.getString(R.string.audio_route_phone_direct),
+                    context.getString(R.string.audio_route_lossless_pcm),
+                    context.getString(R.string.audio_route_bt),
+                    context.getString(R.string.audio_route_device),
+                )
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.audio_route_title)
+                    .setSingleChoiceItems(labels, routes.indexOf(audioRoute).coerceAtLeast(0)) { d, which ->
+                        val picked = routes[which]
+                        AppSettings.setAaAudioRoute(context, picked)
+                        audioRoute = picked
+                        AaReconnectBus.onVideoSettingsChanged?.invoke()
+                        d.dismiss()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_server),
+                label = stringResource(R.string.audio_router_title),
+                supporting = if (audioRouterState.active) {
+                    audioRouterState.statusText
+                } else if (audioRouterState.lastError != null) {
+                    audioRouterState.lastError
+                } else {
+                    stringResource(R.string.audio_router_summary)
+                },
+                checked = shizukuAudioRouter,
+                onCheckedChange = { on ->
+                    AppSettings.setShizukuAudioRouter(context, on)
+                    shizukuAudioRouter = on
+                    if (on) {
+                        if (!HeadUnitAutoStart.isShizukuReady()) {
+                            HeadUnitAutoStart.requestPermission()
+                        } else if (dev.caraalink.connection.ConnectionStateHolder.snapshot.phase.isCarConnected()) {
+                            ShizukuAudioRouter.start(context)
+                        }
+                    } else {
+                        ShizukuAudioRouter.stop()
+                    }
+                },
+                onRowClick = {
+                    val next = !shizukuAudioRouter
+                    AppSettings.setShizukuAudioRouter(context, next)
+                    shizukuAudioRouter = next
+                    if (next) {
+                        if (!HeadUnitAutoStart.isShizukuReady()) {
+                            HeadUnitAutoStart.requestPermission()
+                        } else if (dev.caraalink.connection.ConnectionStateHolder.snapshot.phase.isCarConnected()) {
+                            ShizukuAudioRouter.start(context)
+                        }
+                    } else {
+                        ShizukuAudioRouter.stop()
+                    }
+                },
+            )
+            if (shizukuAudioRouter) {
+                SettingsRow(
+                    icon = painterResource(R.drawable.ic_devices),
+                    label = stringResource(R.string.audio_target_title),
+                    supporting = audioTargetLabel,
+                ) {
+                    val targets = ShizukuAudioRouter.OutputTarget.entries
+                    val labels = arrayOf(
+                        context.getString(R.string.audio_target_auto),
+                        context.getString(R.string.audio_target_usb),
+                        context.getString(R.string.audio_target_bt),
+                        context.getString(R.string.audio_target_system),
+                    )
+                    AlertDialog.Builder(context)
+                        .setTitle(R.string.audio_target_title)
+                        .setSingleChoiceItems(labels, targets.indexOf(audioTarget).coerceAtLeast(0)) { d, which ->
+                            val picked = targets[which]
+                            AppSettings.setShizukuAudioOutputTarget(context, picked)
+                            audioTarget = picked
+                            if (ShizukuAudioRouter.isActive()) {
+                                ShizukuAudioRouter.stop()
+                                ShizukuAudioRouter.start(context)
+                            }
+                            d.dismiss()
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+                SettingsSwitchRow(
+                    icon = painterResource(R.drawable.ic_car),
+                    label = stringResource(R.string.audio_include_nav_title),
+                    supporting = stringResource(R.string.audio_include_nav_summary),
+                    checked = audioIncludeNav,
+                    onCheckedChange = { on ->
+                        AppSettings.setShizukuAudioIncludeNav(context, on)
+                        audioIncludeNav = on
+                    },
+                    onRowClick = {
+                        val next = !audioIncludeNav
+                        AppSettings.setShizukuAudioIncludeNav(context, next)
+                        audioIncludeNav = next
+                    },
+                )
             }
         }
 

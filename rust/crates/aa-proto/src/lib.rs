@@ -10,10 +10,13 @@ pub mod relay;
 pub mod service_discovery;
 pub mod session;
 pub mod tls_channel;
+pub mod wireless_rfcomm;
 
 pub use framing::AaFraming;
 pub use identity::{AaIdentity, IdentityError};
-pub use night_mode::is_night;
+pub use night_mode::{
+    evaluate_auto_brightness, is_night, solar_altitude_deg, AutoBrightnessDecision,
+};
 pub use protobuf::{ProtoError, ProtobufField, ProtobufWriter};
 pub use relay::{
     client_handshake, discover_relay_host, discover_relay_host_with_tcp_port, format_host_reply,
@@ -27,3 +30,9 @@ pub use service_discovery::{
 };
 pub use session::{AaSession, AaSessionCallbacks, AaSessionConfig, TouchPointer};
 pub use tls_channel::{AaMessage, AaTlsChannel, TlsChannelError};
+pub use wireless_rfcomm::{
+    build_wifi_info_response, build_wifi_start_request, build_wifi_start_response,
+    build_wifi_version_request, decode_rfcomm_frame, encode_rfcomm_frame,
+    handle_phone_rfcomm_message, RfcommStepResult, WirelessAaAcceptor, WirelessAaAcceptorCallbacks,
+    WirelessDongleProfile, WIRELESS_AA_BT_UUID, WIRELESS_AA_TCP_PORT,
+};

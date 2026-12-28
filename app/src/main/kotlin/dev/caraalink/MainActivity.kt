@@ -34,10 +34,12 @@ import dev.caraalink.connection.ConnectionPhase
 import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.betterauto.BetterAutoSettingsScreen
+import dev.caraalink.obd.ObdScreen
 import dev.caraalink.service.UsbLinkForegroundService
 import dev.caraalink.settings.AppSettings
 import dev.caraalink.ui.AboutScreen
 import dev.caraalink.ui.AdvancedSettingsScreen
+import dev.caraalink.ui.CarProfilesScreen
 import dev.caraalink.ui.HelpScreen
 import dev.caraalink.ui.HomeScreen
 import dev.caraalink.ui.NearbyCarsScreen
@@ -46,7 +48,7 @@ import dev.caraalink.ui.SettingsScreen
 import dev.caraalink.ui.SetupScreen
 import dev.caraalink.ui.theme.AaBridgeTheme
 
-enum class Screen { SETUP, HOME, SETTINGS, HELP, ABOUT, NEARBY, RELAY, ADVANCED, BETTERAUTO }
+enum class Screen { SETUP, HOME, SETTINGS, HELP, ABOUT, NEARBY, RELAY, ADVANCED, BETTERAUTO, OBD, PROFILES }
 
 /** The phone app: one Compose activity; also where Android sends the car's USB attach. */
 class MainActivity : ComponentActivity() {
@@ -151,6 +153,7 @@ class MainActivity : ComponentActivity() {
         dev.caraalink.diagnostics.CrashMarker.consumeLastCrash(this)?.let { summary ->
             Toast.makeText(this, "Restarted after a crash: $summary", Toast.LENGTH_LONG).show()
         }
+        dev.caraalink.diagnostics.DriveHealthStore.ensureLoaded(this)
         dev.caraalink.update.UpdateChecker.checkIfDue(this)
         ContextCompat.registerReceiver(
             this,
@@ -173,7 +176,7 @@ class MainActivity : ComponentActivity() {
                         screen == Screen.NEARBY -> nearbyFrom
                         screen == Screen.RELAY -> relayFrom
                         screen == Screen.BETTERAUTO -> betterAutoFrom
-                        screen == Screen.ADVANCED -> Screen.SETTINGS
+                        screen == Screen.ADVANCED || screen == Screen.OBD || screen == Screen.PROFILES -> Screen.SETTINGS
                         fromSettings && (screen == Screen.HELP || screen == Screen.ABOUT) -> Screen.SETTINGS
                         else -> Screen.HOME
                     }
@@ -187,7 +190,7 @@ class MainActivity : ComponentActivity() {
                     targetState = screen,
                     transitionSpec = {
                         val goingBack = targetState == Screen.HOME ||
-                            ((initialState == Screen.HELP || initialState == Screen.ABOUT || initialState == Screen.ADVANCED || initialState == Screen.RELAY || initialState == Screen.BETTERAUTO) && targetState == Screen.SETTINGS)
+                            ((initialState == Screen.HELP || initialState == Screen.ABOUT || initialState == Screen.ADVANCED || initialState == Screen.RELAY || initialState == Screen.BETTERAUTO || initialState == Screen.OBD || initialState == Screen.PROFILES) && targetState == Screen.SETTINGS)
                         if (goingBack) {
                             (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(220))) togetherWith
                                 (slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(180)))
@@ -213,12 +216,16 @@ class MainActivity : ComponentActivity() {
                             onOpenRelay = { openRelay(Screen.SETTINGS) },
                             onOpenAdvanced = { screen = Screen.ADVANCED },
                             onOpenBetterAuto = { openBetterAuto(Screen.SETTINGS) },
+                            onOpenObd = { screen = Screen.OBD },
+                            onOpenProfiles = { screen = Screen.PROFILES },
                         )
                         Screen.RELAY -> RelayScreen(
                             onBack = back,
                             onOpenNearby = { openNearby(Screen.RELAY) },
                         )
                         Screen.BETTERAUTO -> BetterAutoSettingsScreen(onBack = back)
+                        Screen.OBD -> ObdScreen(onBack = back)
+                        Screen.PROFILES -> CarProfilesScreen(onBack = back)
                         Screen.ADVANCED -> AdvancedSettingsScreen(onBack = back)
                         Screen.HELP -> HelpScreen(onBack = back, onRunSetup = { fromSettings = false; screen = Screen.SETUP })
                         Screen.ABOUT -> AboutScreen(onBack = back)

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::ptr;
 
-use aa_proto::night_mode::is_night;
+use aa_proto::night_mode::{evaluate_auto_brightness, is_night, solar_altitude_deg};
 use aa_proto::service_discovery::{
     AaResolution, AaServiceDiscovery, ResolveConfigInput, ServiceDiscoveryConfig,
 };
@@ -17,6 +17,10 @@ use bridge_core::head_unit_ui::inspect_head_unit_ui;
 use bridge_core::link_policy::{
     after_failed_attempt, carbit_reconnect_delay_ms, is_transport_io_failure,
     qd_reconnect_delay_ms, should_stop_on_error,
+};
+use bridge_core::obd2::{
+    compute_boost_kpa, is_clear_dtc_ack, parse_atrv_volts, parse_dtc_response,
+    parse_mode01_response,
 };
 use bridge_core::settings::{video_dpi_auto, CarProfiles};
 use bridge_core::update::{is_allowed_apk_url, is_update_available, parse_latest_release_json};
@@ -381,6 +385,149 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_isNightMode<
     epoch_millis: jlong,
 ) -> jboolean {
     catch_or(0, || to_jboolean(is_night(lat, lon, epoch_millis)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_solarAltitudeDeg<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    lat: jdouble,
+    lon: jdouble,
+    epoch_millis: jlong,
+) -> jdouble {
+    catch_or(0.0, || solar_altitude_deg(lat, lon, epoch_millis))
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_evaluateAutoBrightnessJson<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    has_lat_lon: jboolean,
+    lat: jdouble,
+    lon: jdouble,
+    epoch_millis: jlong,
+    local_hour: jint,
+    has_lux: jboolean,
+    ambient_lux: jfloat,
+    lux_threshold: jfloat,
+    car_night_state: jint,
+    previous_night: jboolean,
+    curve_enabled: jboolean,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let (opt_lat, opt_lon) = if has_lat_lon != 0 {
+            (Some(lat), Some(lon))
+        } else {
+            (None, None)
+        };
+        let opt_lux = if has_lux != 0 {
+            Some(ambient_lux)
+        } else {
+            None
+        };
+        let car_night = match car_night_state {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let decision = evaluate_auto_brightness(
+            opt_lat,
+            opt_lon,
+            epoch_millis,
+            local_hour,
+            opt_lux,
+            lux_threshold,
+            car_night,
+            previous_night != 0,
+            curve_enabled != 0,
+        );
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BrightnessDto {
+            is_night: bool,
+            dim_alpha: f32,
+            solar_altitude_deg: f64,
+            source: String,
+        }
+        let dto = BrightnessDto {
+            is_night: decision.is_night,
+            dim_alpha: decision.dim_alpha,
+            solar_altitude_deg: decision.solar_altitude_deg,
+            source: decision.source,
+        };
+        let json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+        string_to_jstr(&mut env, &json)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_obdParseMode01Json<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pid_cmd: JString<'local>,
+    raw: JString<'local>,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let cmd = jstr_to_string_or_empty(&mut env, &pid_cmd);
+        let resp = jstr_to_string_or_empty(&mut env, &raw);
+        let json = parse_mode01_response(&cmd, &resp).and_then(|r| serde_json::to_string(&r).ok());
+        opt_string_to_jstr(&mut env, json.as_deref())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_obdParseAtrvVolts<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw: JString<'local>,
+) -> jdouble {
+    catch_or(-1.0, || {
+        let resp = jstr_to_string_or_empty(&mut env, &raw);
+        parse_atrv_volts(&resp).unwrap_or(-1.0)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_obdParseDtcsJson<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw: JString<'local>,
+    pending: jboolean,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let resp = jstr_to_string_or_empty(&mut env, &raw);
+        let list = parse_dtc_response(&resp, pending != 0);
+        let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+        string_to_jstr(&mut env, &json)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_obdIsClearAck<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw: JString<'local>,
+) -> jboolean {
+    catch_or(0, || {
+        let resp = jstr_to_string_or_empty(&mut env, &raw);
+        to_jboolean(is_clear_dtc_ack(&resp))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_obdComputeBoostKpa<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    map_kpa: jdouble,
+    baro_kpa: jdouble,
+) -> jdouble {
+    catch_or(0.0, || {
+        let baro = if baro_kpa > 0.0 { Some(baro_kpa) } else { None };
+        compute_boost_kpa(map_kpa, baro)
+    })
 }
 
 #[no_mangle]

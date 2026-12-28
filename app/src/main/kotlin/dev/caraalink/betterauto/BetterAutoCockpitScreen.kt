@@ -57,10 +57,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.caraalink.R
+import dev.caraalink.aa.DayNightController
 import dev.caraalink.aa.NightMode
+import dev.caraalink.audio.ShizukuAudioRouter
 import dev.caraalink.connection.CarLink
 import dev.caraalink.connection.ConnectionStateHolder
 import dev.caraalink.diagnostics.PerfStats
+import dev.caraalink.obd.ObdManager
 import dev.caraalink.settings.AppSettings
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -139,6 +142,9 @@ fun BetterAutoCockpitRoot(
     val privacyMode by BetterAutoState.privacyMode.collectAsState()
     val quietMode by BetterAutoState.quietMode.collectAsState()
     val banner by BetterAutoState.statusBanner.collectAsState()
+    val dayNightState by DayNightController.state.collectAsState()
+    val obdState by ObdManager.snapshot.collectAsState()
+    val audioState by ShizukuAudioRouter.state.collectAsState()
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var liveStats by remember { mutableStateOf(PerfStats.summary()) }
@@ -169,8 +175,11 @@ fun BetterAutoCockpitRoot(
         }
     }
 
-    val autoDark = remember(nowMs) { NightMode.current(context) ?: true }
+    val autoDark = remember(nowMs, dayNightState) {
+        if (dayNightState.source != "idle") dayNightState.isNight else (NightMode.current(context) ?: true)
+    }
     val isDark = nightOverride ?: autoDark
+    val dimAlpha = if (nightOverride == false) 0f else dayNightState.dimAlpha
     val p = if (isDark) NightPalette else DayPalette
 
     val timeText = remember(nowMs) {
@@ -261,6 +270,8 @@ fun BetterAutoCockpitRoot(
                             palette = p,
                             liveStats = liveStats,
                             battery = battery,
+                            obd = obdState,
+                            audio = audioState,
                             carName = connSnap.carName ?: connSnap.carModel ?: "Car Display",
                             linkName = when (connSnap.link) {
                                 CarLink.CABLE -> stringResource(R.string.link_cable_short)
@@ -272,6 +283,11 @@ fun BetterAutoCockpitRoot(
                                 val next = !useMph
                                 AppSettings.setBetterAutoUseMph(context, next)
                                 useMph = next
+                            },
+                            onScanDtcs = {
+                                ObdManager.requestReadDtcs { stored, pending ->
+                                    BetterAutoState.showBanner("OBD-II: ${stored.size + pending.size} fault code(s)")
+                                }
                             },
                             onSwitchToAa = onSwitchToAndroidAuto,
                         )
@@ -292,6 +308,13 @@ fun BetterAutoCockpitRoot(
                     }
                 }
             }
+        }
+        if (dimAlpha > 0.01f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dimAlpha)),
+            )
         }
     }
 }
@@ -396,10 +419,10 @@ private fun CockpitStatusBar(
             ),
         )
         Spacer(Modifier.width(12.dp))
-        StatusPill(palette = palette, text = linkLabel, accent = palette.emerald)
+        StatusPill(text = linkLabel, accent = palette.emerald)
         if (speedText != null) {
             Spacer(Modifier.width(8.dp))
-            StatusPill(palette = palette, text = speedText, accent = palette.accent)
+            StatusPill(text = speedText, accent = palette.accent)
         }
         if (privacyMode) {
             Spacer(Modifier.width(8.dp))
@@ -453,7 +476,7 @@ private fun CockpitStatusBar(
 }
 
 @Composable
-private fun StatusPill(palette: CockpitPalette, text: String, accent: Color) {
+private fun StatusPill(text: String, accent: Color) {
     Box(
         Modifier
             .clip(RoundedCornerShape(14.dp))
@@ -1042,36 +1065,143 @@ private fun VitalsCockpitTab(
     palette: CockpitPalette,
     liveStats: String,
     battery: PhoneBatteryState,
+    obd: ObdManager.ObdSnapshot,
+    audio: ShizukuAudioRouter.AudioRouterState,
     carName: String,
     linkName: String,
     useMph: Boolean,
     onToggleUnits: () -> Unit,
+    onScanDtcs: () -> Unit,
     onSwitchToAa: () -> Unit,
 ) {
-    CockpitCard(palette = palette, modifier = Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.ba_vitals_title), color = palette.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-                Text(carName, color = palette.text2, fontSize = 15.sp)
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Left: Live OBD-II Vehicle Telemetry
+        CockpitCard(palette = palette, modifier = Modifier.weight(1.1f).fillMaxHeight()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.obd_screen_title), color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        if (obd.isLive) obd.deviceName else stringResource(R.string.obd_cockpit_standby),
+                        color = if (obd.isLive) palette.emerald else palette.text2,
+                        fontSize = 14.sp,
+                    )
+                }
+                if (obd.isLive) {
+                    QuickShortcutChip(palette, stringResource(R.string.obd_scan_dtcs_btn), accent = obd.milOn) {
+                        onScanDtcs()
+                    }
+                }
             }
-            QuickShortcutChip(palette, if (useMph) "mph" else "km/h") { onToggleUnits() }
-            Spacer(Modifier.width(10.dp))
-            QuickShortcutChip(palette, stringResource(R.string.ba_switch_aa), accent = true) { onSwitchToAa() }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ObdCockpitMiniTile(
+                    palette,
+                    stringResource(R.string.obd_gauge_rpm),
+                    obd.rpm?.toString() ?: "--",
+                    if ((obd.rpm ?: 0) >= 5000) palette.amber else palette.accent,
+                    Modifier.weight(1f),
+                )
+                ObdCockpitMiniTile(
+                    palette,
+                    stringResource(R.string.obd_gauge_coolant),
+                    obd.coolantC?.let { "${it}°C" } ?: "--",
+                    if ((obd.coolantC ?: 0) >= 105) palette.amber else palette.emerald,
+                    Modifier.weight(1f),
+                )
+                ObdCockpitMiniTile(
+                    palette,
+                    stringResource(R.string.obd_gauge_boost),
+                    obd.boostPsi?.let { String.format(Locale.US, "%+.1f psi", it) } ?: "--",
+                    palette.text,
+                    Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ObdCockpitMiniTile(
+                    palette,
+                    stringResource(R.string.obd_gauge_voltage),
+                    obd.batteryVolts?.let { String.format(Locale.US, "%.1fV", it) } ?: "--",
+                    if ((obd.batteryVolts ?: 14.0) < 12.0) palette.amber else palette.emerald,
+                    Modifier.weight(1f),
+                )
+                ObdCockpitMiniTile(
+                    palette,
+                    stringResource(R.string.obd_gauge_fuel_trim),
+                    obd.stftPct?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "--",
+                    palette.text,
+                    Modifier.weight(1f),
+                )
+                ObdCockpitMiniTile(
+                    palette,
+                    "DTCs",
+                    if (obd.isLive) (obd.storedDtcs.size + obd.pendingDtcs.size).toString() else "--",
+                    if (obd.milOn || obd.storedDtcs.isNotEmpty()) palette.amber else palette.emerald,
+                    Modifier.weight(1f),
+                )
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        VitalsRow(palette, stringResource(R.string.ba_vitals_link), linkName)
-        VitalsRow(palette, stringResource(R.string.ba_vitals_stream), liveStats.ifBlank { "60 FPS Direct Cockpit" })
-        VitalsRow(
-            palette,
-            stringResource(R.string.ba_vitals_battery),
-            if (battery.percent >= 0) {
-                "${battery.percent}% · ${String.format(Locale.getDefault(), "%.1f°C", battery.tempC)}" +
-                    if (battery.charging) " ⚡" else ""
-            } else {
-                "--"
-            },
+
+        // Right: Bridge, Lossless Audio Router & Phone Vitals
+        CockpitCard(palette = palette, modifier = Modifier.weight(1.0f).fillMaxHeight()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.ba_vitals_title), color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(carName, color = palette.text2, fontSize = 14.sp)
+                }
+                QuickShortcutChip(palette, if (useMph) "mph" else "km/h") { onToggleUnits() }
+                Spacer(Modifier.width(8.dp))
+                QuickShortcutChip(palette, stringResource(R.string.ba_switch_aa), accent = true) { onSwitchToAa() }
+            }
+            Spacer(Modifier.height(10.dp))
+            VitalsRow(palette, stringResource(R.string.ba_vitals_link), linkName)
+            VitalsRow(palette, stringResource(R.string.ba_vitals_stream), liveStats.ifBlank { "60 FPS Direct Cockpit" })
+            VitalsRow(
+                palette,
+                stringResource(R.string.audio_router_vitals_label),
+                if (audio.active) "48 kHz PCM -> ${audio.outputDeviceName}" else audio.statusText,
+            )
+            VitalsRow(
+                palette,
+                stringResource(R.string.ba_vitals_battery),
+                if (battery.percent >= 0) {
+                    "${battery.percent}% · ${String.format(Locale.getDefault(), "%.1f°C", battery.tempC)}" +
+                        if (battery.charging) " ⚡" else ""
+                } else {
+                    "--"
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ObdCockpitMiniTile(
+    palette: CockpitPalette,
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.surface2)
+            .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(label, color = palette.text2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            value,
+            style = TextStyle(
+                color = valueColor,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
         )
-        VitalsRow(palette, stringResource(R.string.ba_vitals_engine), "AutoForge · BetterAuto Cockpit (GPL-3.0)")
     }
 }
 
@@ -1079,7 +1209,7 @@ private fun VitalsCockpitTab(
 private fun VitalsRow(palette: CockpitPalette, label: String, value: String) {
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

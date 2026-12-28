@@ -82,8 +82,11 @@ object AaServiceDiscovery {
             put("phoneMediaAudio", AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.PHONE_DIRECT)
             put(
                 "preferPcmAudio",
-                AppSettings.projectionMode(context) == AppSettings.ProjectionMode.BETTERAUTO_APP &&
-                    AppSettings.aaAudioRoute(context) != AppSettings.AaAudioRoute.PHONE_DIRECT,
+                AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.LOSSLESS_PCM ||
+                    (
+                        AppSettings.projectionMode(context) == AppSettings.ProjectionMode.BETTERAUTO_APP &&
+                            AppSettings.aaAudioRoute(context) != AppSettings.AaAudioRoute.PHONE_DIRECT
+                        ),
             )
             put("displayWidthPx", metrics.widthPixels)
             put("displayHeightPx", metrics.heightPixels)

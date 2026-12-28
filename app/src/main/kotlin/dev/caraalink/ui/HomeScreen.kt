@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -221,6 +222,9 @@ fun HomeScreen(
     var serverBusy by remember { mutableStateOf(false) }
     var ignoringBattery by remember { mutableStateOf(true) }
     var liveStats by remember { mutableStateOf("") }
+    var showHealthDialog by remember { mutableStateOf(false) }
+    val driveHistory by dev.caraalink.diagnostics.DriveHealthStore.history.collectAsState()
+    LaunchedEffect(Unit) { dev.caraalink.diagnostics.DriveHealthStore.ensureLoaded(context) }
     val showStats = carConnected && AppSettings.showHomeLiveStats(context)
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -350,6 +354,24 @@ fun HomeScreen(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             initiallyExpanded = false,
         )
+
+        val latestReport = driveHistory.firstOrNull()
+        AnimatedVisibility(visible = latestReport != null && !carConnected) {
+            latestReport?.let { rep ->
+                DriveHealthBadgeCard(
+                    report = rep,
+                    onClick = { showHealthDialog = true },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+        }
+        if (showHealthDialog && driveHistory.isNotEmpty()) {
+            DriveHealthReportDialog(
+                history = driveHistory,
+                onDismiss = { showHealthDialog = false },
+                onClearHistory = { dev.caraalink.diagnostics.DriveHealthStore.clearHistory(context) },
+            )
+        }
 
         Column(
             Modifier

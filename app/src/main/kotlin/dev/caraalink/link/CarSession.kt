@@ -71,6 +71,42 @@ class CarSession(
     private var watchdogRestartStreak = 0
     private var inactiveSince = 0L
     private var statsAt = Triple(0L, 0L, 0L)
+    private var statsLastMs = 0L
+    private var statsLastBytes = 0L
+    private val totalMirrorBytes = java.util.concurrent.atomic.AtomicLong(0L)
+    private val totalMirrorDropped = java.util.concurrent.atomic.AtomicLong(0L)
+    private val healthFinalized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun startAuxSubsystems(linkType: String, initialCarName: String) {
+        healthFinalized.set(false)
+        statsLastMs = android.os.SystemClock.elapsedRealtime()
+        statsLastBytes = 0L
+        totalMirrorBytes.set(0L)
+        totalMirrorDropped.set(0L)
+        dev.caraalink.aa.AaAudioPlayer.resetUnderruns()
+        val projLabel = when (AppSettings.projectionMode(context)) {
+            AppSettings.ProjectionMode.BETTERAUTO_COCKPIT -> "BetterAuto Cockpit"
+            AppSettings.ProjectionMode.BETTERAUTO_APP -> "BetterAuto App"
+            AppSettings.ProjectionMode.ANDROID_AUTO -> "Android Auto"
+        }
+        val audioLabel = when {
+            AppSettings.shizukuAudioRouter(context) -> "Shizuku 48kHz PCM Router"
+            AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.LOSSLESS_PCM -> "Lossless 48kHz PCM"
+            AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.BT_PREFERRED -> "Bluetooth A2DP"
+            AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.DEVICE_ONLY -> "Device AAC"
+            else -> "Phone Direct"
+        }
+        dev.caraalink.diagnostics.DriveHealthStore.beginDrive(
+            context = context,
+            carName = initialCarName,
+            linkType = linkType,
+            projectionMode = projLabel,
+            audioMode = audioLabel,
+        )
+        dev.caraalink.aa.DayNightController.start(context)
+        dev.caraalink.audio.ShizukuAudioRouter.startIfEnabled(context)
+        dev.caraalink.obd.ObdManager.autoConnectIfEnabled(context)
+    }
 
     private fun createNativeSession(): Long {
         val metrics = context.resources.displayMetrics
@@ -122,6 +158,7 @@ class CarSession(
                         val applied = dev.caraalink.settings.CarProfiles.autoApplyForCar(context, effectiveId, resolvedName)
                         if (applied != null) logger.log("Auto-applied car profile '$applied' for '$resolvedName'")
                     }
+                    dev.caraalink.diagnostics.DriveHealthStore.updateMetadata(carName = resolvedName)
                     ConnectionStateHolder.update {
                         val attached = if (it.phase == ConnectionPhase.DISCONNECTED || it.phase == ConnectionPhase.ERROR) {
                             ConnectionPhase.ATTACHED
@@ -203,6 +240,7 @@ class CarSession(
                 }
 
                 override fun onRequestKeyFrame() {
+                    dev.caraalink.diagnostics.DriveHealthStore.incKeyframes()
                     if (directPassthroughActive) {
                         AaSessionProbe.active?.requestKeyFrame()
                     } else {
@@ -251,10 +289,12 @@ class CarSession(
                 }
 
                 override fun onMirrorFrameStats(size: Int) {
+                    totalMirrorBytes.addAndGet(size.toLong().coerceAtLeast(0L))
                     PerfStats.recordMirrorFrame(size)
                 }
 
                 override fun onMirrorFrameDropped(count: Long) {
+                    if (count > 0L) totalMirrorDropped.addAndGet(count)
                     PerfStats.addMirrorDropped(count)
                 }
             },
@@ -309,6 +349,10 @@ class CarSession(
             nativeHandle = 0L
             return false
         }
+        startAuxSubsystems(
+            linkType = if (isQd) "USB Cable (QDLink)" else "USB Cable (CarbitLink)",
+            initialCarName = earlyName ?: "${acc.manufacturer} ${acc.model}",
+        )
         return true
     }
 
@@ -318,6 +362,10 @@ class CarSession(
         if (handle == 0L) return
         nativeHandle = handle
         dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
+        startAuxSubsystems(
+            linkType = "CarbitLink Wi-Fi Direct",
+            initialCarName = ConnectionStateHolder.snapshot.carName ?: "Wireless Car",
+        )
         NativeBridge.carSessionStartWireless(handle)
     }
 
@@ -327,6 +375,10 @@ class CarSession(
         if (handle == 0L) return
         nativeHandle = handle
         dev.caraalink.aa.HeadUnitAutoStart.carConnected(this)
+        startAuxSubsystems(
+            linkType = "QDLink 2.4 GHz Wi-Fi",
+            initialCarName = ConnectionStateHolder.snapshot.carName ?: "Wireless Car",
+        )
         NativeBridge.carSessionStartWirelessQd(handle)
     }
 
@@ -369,6 +421,16 @@ class CarSession(
 
     private fun releaseResources() {
         released = true
+        if (healthFinalized.compareAndSet(false, true)) {
+            dev.caraalink.diagnostics.DriveHealthStore.finishDrive(context)
+        }
+        dev.caraalink.aa.DayNightController.stop()
+        dev.caraalink.audio.ShizukuAudioRouter.stop()
+        if (AppSettings.obdAutoConnect(context) &&
+            dev.caraalink.obd.ObdManager.snapshot.value.state != dev.caraalink.obd.ObdManager.State.DEMO
+        ) {
+            dev.caraalink.obd.ObdManager.stop()
+        }
         aaWatchdog.removeCallbacksAndMessages(null)
         pollThread?.interrupt()
         pollThread = null
@@ -394,6 +456,7 @@ class CarSession(
     private fun openBetterAutoCockpit() {
         if (released) return
         logger.log("Opening Built-in BetterAuto Cockpit directly on car display (zero AA server needed)")
+        dev.caraalink.diagnostics.DriveHealthStore.updateMetadata(projectionMode = "BetterAuto Cockpit")
         pollThread?.interrupt()
         pollThread = null
         aaWatchdog.removeCallbacksAndMessages(null)
@@ -481,6 +544,14 @@ class CarSession(
             var usePin = true
             var startedFallbackAutoPilot = false
             while (!released && mayAutoOpenAa(released, display.screen)) {
+                val nativeWaaPort = dev.caraalink.relay.WirelessAaRfcommResponder.connectedLocalAaPort()
+                if (nativeWaaPort > 0) {
+                    targetHost = "127.0.0.1"
+                    targetPort = nativeWaaPort
+                    targetLabel = "Native Wireless AA"
+                    usePin = false
+                    break
+                }
                 val reversePort = dev.caraalink.relay.AutoPilotWireless.dongleLocalAaPort()
                 if (reversePort > 0) {
                     targetHost = "127.0.0.1"
@@ -595,8 +666,28 @@ class CarSession(
         val pullQueueSize = snap[3]
         val pendingRequests = snap[4]
         val (req, sent, enc) = statsAt
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val elapsedMs = (nowMs - statsLastMs).coerceAtLeast(1L)
+        val curBytes = totalMirrorBytes.get()
+        val deltaBytes = (curBytes - statsLastBytes).coerceAtLeast(0L)
+        val deltaSent = (framesSent - sent).coerceAtLeast(0L)
+        val kbps = deltaBytes * 8.0 / elapsedMs
+        val fps = deltaSent * 1000.0 / elapsedMs
+        val underruns = dev.caraalink.audio.ShizukuAudioRouter.underrunCount() +
+            dev.caraalink.aa.AaAudioPlayer.lastUnderruns
+        dev.caraalink.diagnostics.DriveHealthStore.recordTick(
+            context = context,
+            framesEncoded = framesEncoded,
+            framesSent = framesSent,
+            framesDropped = totalMirrorDropped.get(),
+            bitrateKbps = kbps,
+            fps = fps,
+            audioUnderruns = underruns,
+        )
+        statsLastMs = nowMs
+        statsLastBytes = curBytes
         logger.log(
-            "stats 5s: requests=${frameRequests - req} sent=${framesSent - sent} encoded=${framesEncoded - enc} " +
+            "stats 5s: requests=${frameRequests - req} sent=$deltaSent encoded=${framesEncoded - enc} " +
                 "queued=$pullQueueSize pending=$pendingRequests | ${PerfStats.summary()}",
         )
         statsAt = Triple(frameRequests, framesSent, framesEncoded)
@@ -633,6 +724,7 @@ class CarSession(
                         if (startupMs > AA_WATCHDOG_STARTUP_MS) {
                             logger.log("AA watchdog: no video after ${startupMs}ms startup grace -- not responding")
                             PerfStats.incAaReconnects()
+                            dev.caraalink.diagnostics.DriveHealthStore.incAaReconnects()
                             probe.stop()
                             onAaNotResponding()
                             return
@@ -650,6 +742,7 @@ class CarSession(
                                 "streak $watchdogRestartStreak) -- restarting session",
                         )
                         PerfStats.incAaReconnects()
+                        dev.caraalink.diagnostics.DriveHealthStore.incAaReconnects()
                         watchdogRestartStreak++
                         probe.stop()
                         if (mayAutoOpenAa(released, display.screen)) openAndroidAuto()

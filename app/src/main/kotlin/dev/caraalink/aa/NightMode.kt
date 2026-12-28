@@ -18,6 +18,8 @@ object NightMode {
         AppSettings.NightModePref.ALWAYS_LIGHT -> false
         AppSettings.NightModePref.FOLLOW_PHONE ->
             (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        AppSettings.NightModePref.AUTO_SOLAR_AMBIENT ->
+            DayNightController.evaluateSnapshot(context).isNight
         AppSettings.NightModePref.AUTO_SOLAR ->
             lastLocation(context)?.let { isNight(it.latitude, it.longitude, System.currentTimeMillis()) }
                 ?: isNightByClock()

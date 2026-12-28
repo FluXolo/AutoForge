@@ -6,6 +6,9 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bridge_core::diagnostics::{hex_preview, DiagnosticLogger, PerfStats};
+use bridge_core::drive_health::{
+    evaluate_drive_health, format_shareable_report, DriveHealthReport, DriveHealthSampleInput,
+};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
@@ -241,4 +244,41 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_perfReset<'l
     _class: JClass<'local>,
 ) {
     catch_or((), || perf_stats().reset());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_evaluateDriveHealthJson<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    input_json: JString<'local>,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let raw = jstr_to_string_or_empty(&mut env, &input_json);
+        let Ok(input) = serde_json::from_str::<DriveHealthSampleInput>(&raw) else {
+            return ptr::null_mut();
+        };
+        let report = evaluate_drive_health(&input);
+        let out = serde_json::to_string(&report).ok();
+        opt_string_to_jstr(&mut env, out.as_deref())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_formatDriveHealthShareText<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    report_json: JString<'local>,
+) -> jstring {
+    catch_or(ptr::null_mut(), || {
+        let raw = jstr_to_string_or_empty(&mut env, &report_json);
+        let Ok(report) = serde_json::from_str::<DriveHealthReport>(&raw) else {
+            return ptr::null_mut();
+        };
+        let text = format_shareable_report(&report);
+        string_to_jstr(&mut env, &text)
+    })
 }

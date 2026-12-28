@@ -63,11 +63,18 @@ object CarProfiles {
     fun profileForCar(context: Context, carId: String): String? =
         bindings(context).getString(carId, null)?.takeIf { it.isNotBlank() }
 
-    fun autoApplyForCar(context: Context, carId: String?, displayName: String?): String? {
+    fun autoApplyForCar(
+        context: Context,
+        carId: String?,
+        displayName: String?,
+        btAddress: String? = AppSettings.btAutoConnectAddress(context),
+    ): String? {
         val available = listProfiles(context)
         if (available.isEmpty()) return null
-        val bound = carId?.let { profileForCar(context, it) }
-        val target = bound?.takeIf { available.contains(it) }
+        val boundUsb = carId?.let { profileForCar(context, it) }
+        val boundBt = btAddress?.takeIf { it.isNotBlank() }?.let { profileForCar(context, "bt:$it") }
+        val target = boundUsb?.takeIf { available.contains(it) }
+            ?: boundBt?.takeIf { available.contains(it) }
             ?: available.firstOrNull { name ->
                 (!displayName.isNullOrBlank() && name.equals(displayName, ignoreCase = true)) ||
                     (!carId.isNullOrBlank() && name.equals(carId, ignoreCase = true))
@@ -76,20 +83,91 @@ object CarProfiles {
         return if (loadProfile(context, target)) target else null
     }
 
+    /** Human-readable summary badge for a saved per-car profile. */
+    fun describeProfile(context: Context, name: String): String {
+        val raw = store(context).getString(name, null) ?: return ""
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return ""
+        val parts = ArrayList<String>(5)
+        val kbps = obj.optString("video_bitrate_kbps", "0").toIntOrNull() ?: 0
+        parts.add(if (kbps > 0) "${kbps / 1000} Mbps" else "Auto bitrate")
+        val fps = obj.optString("video_frame_rate", "0").toIntOrNull() ?: 0
+        parts.add(if (fps > 0) "${fps} fps" else "Match car fps")
+        val audio = when (obj.optString("aa_audio_route", "phone_direct")) {
+            "lossless_pcm" -> "48kHz PCM"
+            "bt_preferred" -> "Car BT"
+            "device_only" -> "Device AAC"
+            else -> "Phone Direct"
+        }
+        parts.add(if (obj.optBoolean("shizuku_audio_router", false)) "$audio+Router" else audio)
+        val ui = when (obj.optString("projection_mode", "android_auto")) {
+            "betterauto_cockpit" -> "BetterAuto Cockpit"
+            "betterauto_app" -> "BetterAuto App"
+            else -> "Android Auto"
+        }
+        parts.add(ui)
+        val night = when (obj.optString("night_mode_pref", "auto_solar_ambient")) {
+            "auto_solar_ambient" -> "Solar+Lux"
+            "auto_solar" -> "Solar"
+            "always_dark" -> "Dark"
+            "always_light" -> "Light"
+            else -> "Phone Theme"
+        }
+        parts.add(night)
+        return parts.joinToString(" · ")
+    }
+
     fun listProfiles(context: Context): List<String> =
         store(context).all.keys.sorted()
 
     fun saveProfile(context: Context, name: String) {
         if (name.isBlank()) return
         val defaults = PreferenceManagerCompat.default(context)
-        val rawMap = JSONObject()
-        for ((k, v) in defaults.all) {
-            when (v) {
-                is Boolean -> rawMap.put(k, v)
-                is String -> rawMap.put(k, v)
-                null -> {}
-                else -> rawMap.put(k, v.toString())
-            }
+        val rawMap = JSONObject().apply {
+            // Seed all 19 profile keys with effective values so switching between profiles
+            // always restores default settings cleanly instead of leaving previous overrides stuck.
+            put("car_orientation", defaults.getString("car_orientation", "auto") ?: "auto")
+            put("video_resolution_mode", defaults.getString("video_resolution_mode", "auto") ?: "auto")
+            put("video_resolution_custom_width", defaults.getString("video_resolution_custom_width", "") ?: "")
+            put("video_resolution_custom_height", defaults.getString("video_resolution_custom_height", "") ?: "")
+            put("video_frame_rate", AppSettings.frameRate(context).toString())
+            put("video_bitrate_kbps", AppSettings.videoBitrateKbps(context).toString())
+            put("video_dpi_auto", AppSettings.videoDpiAuto(context))
+            put("video_dpi_manual", AppSettings.manualVideoDpi(context).toString())
+            put("aa_fill_mode", if (AppSettings.aaFillMode(context) == AppSettings.AaFillMode.FILL) "fill" else "fit")
+            put(
+                "aa_audio_route",
+                when (AppSettings.aaAudioRoute(context)) {
+                    AppSettings.AaAudioRoute.LOSSLESS_PCM -> "lossless_pcm"
+                    AppSettings.AaAudioRoute.BT_PREFERRED -> "bt_preferred"
+                    AppSettings.AaAudioRoute.DEVICE_ONLY -> "device_only"
+                    AppSettings.AaAudioRoute.PHONE_DIRECT -> "phone_direct"
+                },
+            )
+            put(
+                "projection_mode",
+                when (AppSettings.projectionMode(context)) {
+                    AppSettings.ProjectionMode.BETTERAUTO_COCKPIT -> "betterauto_cockpit"
+                    AppSettings.ProjectionMode.BETTERAUTO_APP -> "betterauto_app"
+                    AppSettings.ProjectionMode.ANDROID_AUTO -> "android_auto"
+                },
+            )
+            put("shizuku_audio_router", AppSettings.shizukuAudioRouter(context))
+            put(
+                "night_mode_pref",
+                when (AppSettings.nightModePref(context)) {
+                    AppSettings.NightModePref.AUTO_SOLAR_AMBIENT -> "auto_solar_ambient"
+                    AppSettings.NightModePref.AUTO_SOLAR -> "auto_solar"
+                    AppSettings.NightModePref.FOLLOW_PHONE -> "follow_phone"
+                    AppSettings.NightModePref.ALWAYS_DARK -> "always_dark"
+                    AppSettings.NightModePref.ALWAYS_LIGHT -> "always_light"
+                },
+            )
+            put("auto_brightness_curve", AppSettings.autoBrightnessCurve(context))
+            put("ambient_lux_threshold", AppSettings.ambientLuxThreshold(context).toInt().toString())
+            put("adaptive_bitrate", AppSettings.adaptiveBitrate(context))
+            put("h264_high_profile", AppSettings.h264HighProfile(context))
+            put("video_downscale_720p", AppSettings.videoDownscale720p(context))
+            put("aa_auto_crop", AppSettings.aaAutoCrop(context))
         }
         val snapshot = NativeBridge.carProfilesSnapshotFromJson(rawMap.toString()) ?: return
         store(context).edit().putString(name.trim(), snapshot).apply()

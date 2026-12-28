@@ -48,6 +48,8 @@ class AaCarPresentation(
 
     private var surface: Surface? = null
     private val touchLogger = dev.caraalink.diagnostics.DiagnosticLogger(context, "aa-touch")
+    private val hudHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var hudTick: Runnable? = null
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,8 +146,68 @@ class AaCarPresentation(
         }
         root.addView(area, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(starting, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Compact optional OBD-II live telemetry pill (zero touch interception).
+        val obdPill = TextView(context).apply {
+            setTextColor(0xFFF4F6FA.toInt())
+            setBackgroundColor(0xB30A0C10.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(
+            obdPill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ).apply { topMargin = dp(6) },
+        )
+
+        // Smooth solar + ambient auto-brightness anti-glare dim overlay (zero touch interception).
+        val dimScrim = View(context).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = dev.caraalink.aa.DayNightController.state.value.dimAlpha
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(
+            dimScrim,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+
+        val tick = object : Runnable {
+            override fun run() {
+                dimScrim.alpha = dev.caraalink.aa.DayNightController.state.value.dimAlpha
+                val showObd = dev.caraalink.settings.AppSettings.obdAaOverlay(context)
+                val obdSnap = dev.caraalink.obd.ObdManager.snapshot.value
+                if (showObd && obdSnap.isLive) {
+                    val txt = obdSnap.compactHudText(dev.caraalink.settings.AppSettings.betterAutoUseMph(context))
+                    if (txt.isNotEmpty()) {
+                        obdPill.text = txt
+                        obdPill.visibility = View.VISIBLE
+                    } else {
+                        obdPill.visibility = View.GONE
+                    }
+                } else {
+                    obdPill.visibility = View.GONE
+                }
+                hudHandler.postDelayed(this, 500L)
+            }
+        }
+        hudTick = tick
+        hudHandler.post(tick)
+
         dev.caraalink.diagnostics.PerfStats.attachHud(context, root)
         setContentView(root)
+    }
+
+    override fun onStop() {
+        hudTick?.let { hudHandler.removeCallbacks(it) }
+        hudTick = null
+        super.onStop()
     }
 
     private fun dp(v: Int) = TypedValue.applyDimension(

@@ -23,6 +23,7 @@ pub enum AaAudioRoute {
     BtPreferred,
     DeviceOnly,
     PhoneDirect,
+    LosslessPcm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +39,7 @@ pub enum AaFillMode {
     Fill,
 }
 
-pub const PROFILE_KEYS: [&str; 10] = [
+pub const PROFILE_KEYS: [&str; 19] = [
     "car_orientation",
     "video_resolution_mode",
     "video_resolution_custom_width",
@@ -49,6 +50,15 @@ pub const PROFILE_KEYS: [&str; 10] = [
     "video_dpi_manual",
     "aa_fill_mode",
     "aa_audio_route",
+    "projection_mode",
+    "shizuku_audio_router",
+    "night_mode_pref",
+    "auto_brightness_curve",
+    "ambient_lux_threshold",
+    "adaptive_bitrate",
+    "h264_high_profile",
+    "video_downscale_720p",
+    "aa_auto_crop",
 ];
 
 pub fn video_dpi_auto(width: i32, height: i32) -> i32 {
@@ -124,6 +134,16 @@ mod tests {
             Value::String("portrait".into()),
         );
         prefs.insert("video_dpi_auto".to_string(), Value::Bool(false));
+        prefs.insert(
+            "projection_mode".to_string(),
+            Value::String("betterauto_cockpit".into()),
+        );
+        prefs.insert("shizuku_audio_router".to_string(), Value::Bool(true));
+        prefs.insert(
+            "night_mode_pref".to_string(),
+            Value::String("auto_solar_ambient".into()),
+        );
+        prefs.insert("auto_brightness_curve".to_string(), Value::Bool(true));
         prefs.insert("unrelated_key".to_string(), Value::String("ignored".into()));
         let json = CarProfiles::snapshot_from_map(&prefs).unwrap();
         let parsed = CarProfiles::parse_snapshot(&json).unwrap();
@@ -132,6 +152,15 @@ mod tests {
             parsed.get("car_orientation")
         );
         assert_eq!(Some(&Value::Bool(false)), parsed.get("video_dpi_auto"));
+        assert_eq!(
+            Some(&Value::String("betterauto_cockpit".into())),
+            parsed.get("projection_mode")
+        );
+        assert_eq!(Some(&Value::Bool(true)), parsed.get("shizuku_audio_router"));
+        assert_eq!(
+            Some(&Value::String("auto_solar_ambient".into())),
+            parsed.get("night_mode_pref")
+        );
         assert!(!parsed.contains_key("unrelated_key"));
     }
 }

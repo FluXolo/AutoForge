@@ -31,6 +31,7 @@ data class RelayUiState(
     val autoPilotActive: Boolean = false,
     val autoPilotStatus: String? = null,
     val bleBeaconActive: Boolean = false,
+    val nativeWaaActive: Boolean = false,
     val wifiBandInfo: String? = null,
 )
 

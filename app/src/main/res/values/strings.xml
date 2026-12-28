@@ -405,4 +405,110 @@
     <string name="ba_switch_failed">Could not switch apps via Shizuku</string>
     <string name="ba_credit_title">About BetterAuto (GPL-3.0)</string>
     <string name="ba_credit_summary">Open-source Android Auto replacement by Simone Luconi — tap to visit GitHub</string>
+
+    <!-- v3.6.0: Shizuku Lossless Car Audio Router -->
+    <string name="settings_cat_audio">Audio &amp; Lossless Routing</string>
+    <string name="audio_route_title">Android Auto audio path</string>
+    <string name="audio_route_phone_direct">Phone Direct (Car Bluetooth / default)</string>
+    <string name="audio_route_lossless_pcm">Lossless 48 kHz Stereo PCM (uncompressed)</string>
+    <string name="audio_route_bt">Bridge via Bluetooth A2DP</string>
+    <string name="audio_route_device">Bridge via AAC-LC (phone speaker / USB)</string>
+    <string name="audio_router_title">Shizuku Lossless Car Audio Router</string>
+    <string name="audio_router_summary">Capture all phone media in 48 kHz 16-bit PCM via Shizuku AudioPolicy at fixed volume — zero speaker bleed or A2DP re-encoding</string>
+    <string name="audio_router_vitals_label">Lossless Audio Router</string>
+    <string name="audio_target_title">Lossless audio output endpoint</string>
+    <string name="audio_target_auto">Auto Car Output (USB / AUX / Car BT)</string>
+    <string name="audio_target_usb">USB Audio / AUX Wired only</string>
+    <string name="audio_target_bt">Car Bluetooth A2DP</string>
+    <string name="audio_target_system">System default routing</string>
+    <string name="audio_include_nav_title">Route navigation prompts too</string>
+    <string name="audio_include_nav_summary">Include turn-by-turn voice prompts alongside music in the 48 kHz PCM stream</string>
+
+    <!-- v3.6.0: OBD-II Bluetooth Telemetry & Fault Code Reader -->
+    <string name="obd_settings_row_title">OBD-II Live Telemetry &amp; Fault Codes</string>
+    <string name="obd_settings_row_summary">Connect an ELM327 Bluetooth adapter for live RPM, coolant, boost, voltage &amp; DTC scan/clear</string>
+    <string name="obd_screen_title">OBD-II Telemetry</string>
+    <string name="obd_no_adapter">No ELM327 adapter selected</string>
+    <string name="obd_status_idle">Tap Connect or run Live Demo to preview gauges</string>
+    <string name="obd_connect">Connect ELM327</string>
+    <string name="obd_disconnect">Disconnect</string>
+    <string name="obd_demo_btn">Demo</string>
+    <string name="obd_section_setup">Adapter &amp; Overlay</string>
+    <string name="obd_adapter_row">ELM327 Bluetooth Adapter</string>
+    <string name="obd_adapter_pick_hint">Tap to pick a paired ELM327 OBD-II adapter</string>
+    <string name="obd_pick_adapter_title">Select Paired ELM327 Adapter</string>
+    <string name="obd_auto_connect_title">Auto-connect when car plugs in</string>
+    <string name="obd_auto_connect_summary">Automatically open OBD-II telemetry alongside your car session</string>
+    <string name="obd_aa_overlay_title">Compact telemetry strip over Android Auto</string>
+    <string name="obd_aa_overlay_summary">Show live RPM, coolant, boost &amp; battery voltage pill at top of car screen (zero touch blocking)</string>
+    <string name="obd_section_gauges">Live Engine Gauges</string>
+    <string name="obd_gauge_rpm">Engine RPM</string>
+    <string name="obd_gauge_coolant">Coolant Temp</string>
+    <string name="obd_gauge_boost">Boost / Vacuum</string>
+    <string name="obd_gauge_voltage">Battery Voltage</string>
+    <string name="obd_gauge_fuel_trim">Fuel Trim (STFT)</string>
+    <string name="obd_gauge_load">Engine Load</string>
+    <string name="obd_section_dtcs">Diagnostic Trouble Codes (DTC)</string>
+    <string name="obd_dtc_none">No fault codes stored</string>
+    <string name="obd_dtc_found">%1$d fault code(s) detected</string>
+    <string name="obd_mil_on">Check Engine Light (MIL): ON</string>
+    <string name="obd_mil_off">Check Engine Light (MIL): OFF</string>
+    <string name="obd_scan_dtcs_btn">Scan DTCs</string>
+    <string name="obd_scanning">Scanning…</string>
+    <string name="obd_dtc_scan_done">OBD-II scan complete: %1$d code(s)</string>
+    <string name="obd_clear_dtcs_btn">Clear Fault Codes (Mode 04)</string>
+    <string name="obd_clear_confirm_title">Clear Engine Fault Codes?</string>
+    <string name="obd_clear_confirm_body">Only clear DTCs while parked with the ignition ON and engine OFF. This resets the Check Engine Light and emissions readiness monitors.</string>
+    <string name="obd_clear_confirm_action">Clear Codes</string>
+    <string name="obd_clear_ok">Fault codes cleared cleanly (Mode 04 ACK)</string>
+    <string name="obd_clear_fail">ECU did not confirm clear — ensure ignition is ON and engine OFF</string>
+    <string name="obd_cockpit_standby">Pair ELM327 in Settings › OBD-II</string>
+
+    <!-- v3.6.0: Native Wireless Android Auto RFCOMM Dongle -->
+    <string name="dongle_native_waa_title">Native Wireless Android Auto (RFCOMM)</string>
+    <string name="dongle_native_waa_summary">Emulates a real Wireless AA hardware dongle (UUID 4de17a00 · TCP 5288). Pair any Android phone or standalone BetterAuto via Bluetooth — zero companion app needed on the phone!</string>
+    <string name="dongle_native_waa_badge_on">Wireless AA RFCOMM</string>
+
+    <!-- v3.6.0: Per-Car Profiles & Auto-Brightness Curve -->
+    <string name="night_mode_solar_ambient">Solar + Ambient Light (Tunnels &amp; Dusk)</string>
+    <string name="profiles_settings_row_title">Per-Car Profiles &amp; Auto-Brightness</string>
+    <string name="profiles_settings_row_summary">%1$d saved profile(s) · %2$s</string>
+    <string name="profiles_screen_title">Car Profiles &amp; Brightness</string>
+    <string name="profiles_cat_current">Current Car Fingerprint</string>
+    <string name="profiles_no_car_attached">No car attached right now</string>
+    <string name="profiles_fp_hint">Plug in your car or pick Car Bluetooth in Settings to auto-bind profiles</string>
+    <string name="profiles_save_current_btn">Save Current Settings as Car Profile</string>
+    <string name="profiles_name_hint">e.g. Geely Emgrand 2027</string>
+    <string name="profiles_save_dialog_title">Save Per-Car Profile</string>
+    <string name="profiles_save_dialog_body">Saves bitrate, FPS, DPI, lossless audio, BetterAuto/AA mode, and auto-brightness curve for this car.</string>
+    <string name="profiles_saved_toast">Saved profile \'%1$s\'</string>
+    <string name="profiles_cat_saved">Saved Profiles</string>
+    <string name="profiles_empty">No saved car profiles yet. Save your current tuning above and AutoForge will apply it automatically whenever you connect to that car.</string>
+    <string name="profiles_bound_badge">AUTO-BOUND</string>
+    <string name="profiles_apply_btn">Apply</string>
+    <string name="profiles_bind_btn">Bind to Car</string>
+    <string name="profiles_delete_btn">Delete</string>
+    <string name="profiles_applied_toast">Applied profile \'%1$s\'</string>
+    <string name="profiles_bound_toast">Bound \'%1$s\' to this car</string>
+    <string name="profiles_cat_brightness">Auto-Brightness &amp; Headlight Curve</string>
+    <string name="brightness_curve_title">Smooth anti-glare night dimming curve</string>
+    <string name="brightness_curve_summary">Gently dims the car display across sunset twilight, tunnels, and night driving</string>
+    <string name="brightness_lux_title">Tunnel / dusk light sensitivity</string>
+    <string name="brightness_lux_low">Low (15 lux — dark tunnels &amp; night only)</string>
+    <string name="brightness_lux_balanced">Balanced (25 lux — tunnels, garages &amp; dusk)</string>
+    <string name="brightness_lux_high">High (50 lux — switches early in shade/dusk)</string>
+
+    <!-- v3.6.0: One-Tap Drive Health Report -->
+    <string name="health_badge_title">Last drive · %1$s (%2$s)</string>
+    <string name="health_badge_metrics">%1$d drops · %2$s · peak %3$s</string>
+    <string name="health_badge_open">Report</string>
+    <string name="health_dialog_title">Drive Health Report</string>
+    <string name="health_row_uptime">Uptime</string>
+    <string name="health_row_interface">Interface &amp; Audio</string>
+    <string name="health_row_frames">Frames</string>
+    <string name="health_row_bitrate">Bitrate Stability</string>
+    <string name="health_row_fps">Frame Pacing</string>
+    <string name="health_row_reconnects">Recoveries</string>
+    <string name="health_row_thermal">Thermal Headroom</string>
+    <string name="health_share_btn">Share Report</string>
 </resources>

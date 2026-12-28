@@ -832,6 +832,7 @@ class UsbLinkForegroundService : Service() {
             backoff
         }
         Log.i(TAG, "scheduleTransportReconnect: attempt $transportReconnectAttempts in ${delayMs}ms")
+        dev.caraalink.diagnostics.DriveHealthStore.incUsbReconnects()
         val runnable = Runnable {
             transportReconnectRunnable = null
             if (!stopping) beginSession(accessory)

@@ -63,6 +63,12 @@ interface ReverseBridgeCallback {
     fun onBadPin(peer: String)
 }
 
+interface WirelessAaAcceptorCallback {
+    fun onLog(line: String)
+    fun onPhoneConnected(peer: String, localAaPort: Int)
+    fun onPhoneDisconnected(peer: String)
+}
+
 object NativeBridge {
     init {
         System.loadLibrary("aabridge")
@@ -83,6 +89,8 @@ object NativeBridge {
     @JvmStatic external fun perfIncAaDecoderMisses()
     @JvmStatic external fun perfSummary(): String
     @JvmStatic external fun perfReset()
+    @JvmStatic external fun evaluateDriveHealthJson(inputJson: String): String?
+    @JvmStatic external fun formatDriveHealthShareText(reportJson: String): String?
 
     // ---- Policies, Math, Discovery, Settings, Support, Updates, Nearby, CarHello ----
     @JvmStatic external fun homeState(serverRunning: Boolean, carConnected: Boolean, wirelessPhaseOrdinal: Int): Int
@@ -106,6 +114,25 @@ object NativeBridge {
     @JvmStatic external fun carbitReconnectDelayMs(attempt: Int): Long
     @JvmStatic external fun videoDpiAuto(width: Int, height: Int): Int
     @JvmStatic external fun isNightMode(lat: Double, lon: Double, epochMillis: Long): Boolean
+    @JvmStatic external fun solarAltitudeDeg(lat: Double, lon: Double, epochMillis: Long): Double
+    @JvmStatic external fun evaluateAutoBrightnessJson(
+        hasLatLon: Boolean,
+        lat: Double,
+        lon: Double,
+        epochMillis: Long,
+        localHour: Int,
+        hasLux: Boolean,
+        ambientLux: Float,
+        luxThreshold: Float,
+        carNightState: Int,
+        previousNight: Boolean,
+        curveEnabled: Boolean,
+    ): String
+    @JvmStatic external fun obdParseMode01Json(pidCmd: String, raw: String): String?
+    @JvmStatic external fun obdParseAtrvVolts(raw: String): Double
+    @JvmStatic external fun obdParseDtcsJson(raw: String, pending: Boolean): String
+    @JvmStatic external fun obdIsClearAck(raw: String): Boolean
+    @JvmStatic external fun obdComputeBoostKpa(mapKpa: Double, baroKpa: Double): Double
     @JvmStatic external fun inspectHeadUnitUiJson(xml: String, guessByPosition: Boolean): String
     @JvmStatic external fun isAllowedUpdateUrl(url: String): Boolean
     @JvmStatic external fun isUpdateAvailable(latestVersion: String, currentVersion: String): Boolean
@@ -209,4 +236,14 @@ object NativeBridge {
     @JvmStatic external fun relayReverseBridgeDestroy(handle: Long)
     @JvmStatic external fun relayReverseClientRunFd(fd: Int, pin: String, aaPort: Int): Int
     @JvmStatic external fun relayReverseClientStop()
+
+    // ---- Native Wireless AA RFCOMM Responder & TCP Acceptor ----
+    @JvmStatic external fun waaBuildVersionRequest(is5Ghz: Boolean): ByteArray
+    @JvmStatic external fun waaBuildStartRequest(ip: String, port: Int): ByteArray
+    @JvmStatic external fun waaHandlePhoneFrameJson(profileJson: String, msgId: Int, payload: ByteArray): String?
+    @JvmStatic external fun waaAcceptorStart(listenPort: Int, callback: WirelessAaAcceptorCallback): Long
+    @JvmStatic external fun waaAcceptorListenPort(handle: Long): Int
+    @JvmStatic external fun waaAcceptorLocalPort(handle: Long): Int
+    @JvmStatic external fun waaAcceptorIsConnected(handle: Long): Boolean
+    @JvmStatic external fun waaAcceptorDestroy(handle: Long)
 }

@@ -79,6 +79,7 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
     var autoPilot by remember { mutableStateOf(AppSettings.autoPilotEnabled(context)) }
     var dongleZeroRecode by remember { mutableStateOf(AppSettings.dongleZeroRecode(context)) }
+    var dongleNativeWaa by remember { mutableStateOf(AppSettings.dongleNativeWirelessAa(context)) }
     var bleBeacon by remember { mutableStateOf(AppSettings.autoPilotBleEnabled(context)) }
     var powerWake by remember { mutableStateOf(AppSettings.dongleAutoWakeOnPower(context)) }
     var pocketAlwaysReady by remember { mutableStateOf(AppSettings.pocketAlwaysReady(context)) }
@@ -125,9 +126,11 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
             AppSettings.setDongleAutoWakeOnPower(context, true)
             AppSettings.setDongleKioskDim(context, true)
             AppSettings.setDongleZeroRecode(context, true)
+            AppSettings.setDongleNativeWirelessAa(context, true)
             powerWake = true
             kioskDim = true
             dongleZeroRecode = true
+            dongleNativeWaa = true
             dev.caraalink.service.DonglePowerWakeJobService.sync(context)
             startDongleAutoPilotService(context)
             Toast.makeText(context, context.getString(R.string.setforget_done_dongle), Toast.LENGTH_LONG).show()
@@ -455,6 +458,27 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.dongle_native_waa_title), color = Dash.Emerald, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                Text(stringResource(R.string.dongle_native_waa_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = dongleNativeWaa,
+                                onCheckedChange = { on ->
+                                    AppSettings.setDongleNativeWirelessAa(context, on)
+                                    dongleNativeWaa = on
+                                    if (!on) dev.caraalink.relay.WirelessAaRfcommResponder.stop()
+                                    checkTick++
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
                                 Text(stringResource(R.string.autopilot_toggle_title), color = Dash.Text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(stringResource(R.string.autopilot_toggle_summary), color = Dash.Muted, style = MaterialTheme.typography.bodySmall)
                             }
@@ -580,9 +604,12 @@ fun RelayScreen(onBack: () -> Unit, onOpenNearby: () -> Unit) {
                                 },
                             )
                         }
-                        if (relayState.bleBeaconActive || !relayState.wifiBandInfo.isNullOrBlank()) {
+                        if (relayState.bleBeaconActive || relayState.nativeWaaActive || !relayState.wifiBandInfo.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (relayState.nativeWaaActive) {
+                                    MiniStatusChip(stringResource(R.string.dongle_native_waa_badge_on), Dash.Emerald)
+                                }
                                 if (relayState.bleBeaconActive) {
                                     MiniStatusChip(stringResource(R.string.autopilot_ble_badge_on), Dash.Emerald)
                                 }
