@@ -28,8 +28,12 @@ import android.view.Surface
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.RequiresApi
+import java.io.File
+import java.net.BindException
+import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
+import java.net.ServerSocket
+import java.util.Locale
 import java.util.concurrent.Executor
 import kotlin.system.exitProcess
 
@@ -101,11 +105,12 @@ object HeadUnitShellWorker {
         val userId = args.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 999) ?: 0
         val component = args.getOrNull(2)?.takeIf { SAFE_COMPONENT.matches(it) } ?: DEFAULT_SERVICE
         val skipDirectAm = args.getOrNull(3) == "skip_am"
+        val preferDm = args.getOrNull(4) == "prefer_dm"
 
         val code = try {
             when (action) {
                 "stop" -> runStop(userId, component)
-                else -> runStart(userId, component, skipDirectAm)
+                else -> runStart(userId, component, skipDirectAm, preferDm)
             }
         } catch (t: Throwable) {
             log("fatal: ${t.cause ?: t}")
@@ -140,13 +145,18 @@ object HeadUnitShellWorker {
         }
     }
 
-    private fun runStart(userId: Int, component: String, skipDirectAm: Boolean): Int {
+    private fun runStart(
+        userId: Int,
+        component: String,
+        skipDirectAm: Boolean,
+        preferDm: Boolean = false,
+    ): Int {
         if (isPortListening(AA_PORT)) {
             println("RESULT:OK:already-running")
             return 0
         }
         val uid = Process.myUid()
-        log("worker uid=$uid user=$userId sdk=${Build.VERSION.SDK_INT} skipDirectAm=$skipDirectAm")
+        log("worker uid=$uid user=$userId sdk=${Build.VERSION.SDK_INT} skipDirectAm=$skipDirectAm preferDm=$preferDm")
 
         // Tier 1: Single-command direct service start (instant ~150 ms when root or exported).
         if (uid == 0 || !skipDirectAm) {
@@ -163,7 +173,7 @@ object HeadUnitShellWorker {
                 fgsOut.contains("Permission Denial", ignoreCase = true) ||
                 fgsOut.contains("does not exist", ignoreCase = true)
             if (!rejected) {
-                if (waitPortOpen(1_400L)) {
+                if (waitPortOpen(1_400L, initialDelayMs = 250L)) {
                     println("RESULT:OK:am-fgs")
                     return 0
                 }
@@ -176,7 +186,7 @@ object HeadUnitShellWorker {
                     component,
                 )
                 log("am startservice -> ${svcOut.take(220)}")
-                if (waitPortOpen(1_200L)) {
+                if (waitPortOpen(1_200L, initialDelayMs = 250L)) {
                     println("RESULT:OK:am-startservice")
                     return 0
                 }
@@ -195,33 +205,37 @@ object HeadUnitShellWorker {
             return 1
         }
 
-        // Sub-mode A (Android 14+): VirtualDeviceManager with LOCK_STATE_ALWAYS_UNLOCKED
-        // (independent power state -- works silently even with the phone locked in your pocket!).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        fun tryVdm(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
             val vdmDisplay = runCatching { createVdmOffscreenDisplay(shellCtx, userId) }
                 .onFailure { log("VDM offscreen display unavailable: ${it.cause ?: it}") }
-                .getOrNull()
-            if (vdmDisplay != null) {
-                val outcome = runOnOffscreenDisplay(vdmDisplay, userId)
-                if (outcome == 0) {
-                    println("RESULT:OK:vdm-offscreen")
-                    return 0
-                }
-                log("VDM offscreen attempt did not start server (code=$outcome) -- trying DisplayManager virtual display")
+                .getOrNull() ?: return false
+            val outcome = runOnOffscreenDisplay(vdmDisplay, userId)
+            if (outcome == 0) {
+                println("RESULT:OK:vdm-offscreen")
+                return true
             }
+            log("VDM offscreen attempt did not start server (code=$outcome)")
+            return false
         }
 
-        // Sub-mode B (Android 10-17 fallback): DisplayManager trusted off-screen VirtualDisplay
-        // (always visible to UiAutomation.getWindowsOnAllDisplays, still 100% off-screen!).
-        val dmDisplay = runCatching { createDmOffscreenDisplay(shellCtx) }
-            .onFailure { log("DM offscreen display unavailable: ${it.cause ?: it}") }
-            .getOrNull()
-        if (dmDisplay != null) {
+        fun tryDm(): Boolean {
+            val dmDisplay = runCatching { createDmOffscreenDisplay(shellCtx) }
+                .onFailure { log("DM offscreen display unavailable: ${it.cause ?: it}") }
+                .getOrNull() ?: return false
             val outcome = runOnOffscreenDisplay(dmDisplay, userId)
             if (outcome == 0) {
                 println("RESULT:OK:dm-offscreen")
-                return 0
+                return true
             }
+            log("DM offscreen attempt did not start server (code=$outcome)")
+            return false
+        }
+
+        if (preferDm) {
+            if (tryDm() || tryVdm()) return 0
+        } else {
+            if (tryVdm() || tryDm()) return 0
         }
 
         println("RESULT:FAIL:offscreen-failed")
@@ -301,13 +315,22 @@ object HeadUnitShellWorker {
                         val clicked = clickNodeOrTap(startNode, display)
                         log("${display.label}: clickStart=$clicked")
                         tappedStart = true
-                        if (waitPortOpen(900L)) return 0
+                        // Give DeveloperHeadUnitNetworkService 350 ms to bind TCP 5277 cleanly
+                        // before our passive listener check runs, then let it settle 250 ms
+                        // before tearing down the off-screen display.
+                        if (waitPortOpen(1_400L, initialDelayMs = 350L)) {
+                            Thread.sleep(250L)
+                            return 0
+                        }
                         // If ACTION_CLICK didn't trigger menu dispatch on this ROM, tap the bounds on display D directly.
                         val cx = startNode.bounds.centerX().coerceIn(1, DISPLAY_W - 1)
                         val cy = startNode.bounds.centerY().coerceIn(1, DISPLAY_H - 1)
                         log("${display.label}: reinforcing with direct offscreen tap ($cx,$cy)")
                         display.tap(cx, cy)
-                        if (waitPortOpen(2_200L)) return 0
+                        if (waitPortOpen(2_200L, initialDelayMs = 350L)) {
+                            Thread.sleep(250L)
+                            return 0
+                        }
                         continue
                     }
 
@@ -888,18 +911,81 @@ object HeadUnitShellWorker {
         return ctor.newInstance(service, context)
     }
 
-    private fun isPortListening(port: Int): Boolean = runCatching {
-        Socket().use { s ->
-            s.connect(InetSocketAddress("127.0.0.1", port), 150)
-            true
+    /**
+     * 100% ZERO-CONNECT passive listener probe for `port`.
+     *
+     * CRITICAL: NEVER open a TCP client `Socket().connect()` to port 5277!
+     * Android Auto's `DeveloperHeadUnitNetworkService` only serves a single client slot;
+     * connecting and immediately closing consumes that slot and permanently wedges AA so
+     * future `VERSION_REQUEST` reads time out (`os error 11`).
+     *
+     * Strategy:
+     * 1. Read-only `/proc/net/tcp6` & `/proc/net/tcp` scan (zero bind, zero connect).
+     * 2. Passive `ServerSocket` bind probe with `reuseAddress = false` across IPv4/IPv6
+     *    loopback & wildcard (catches `BindException`, never connects to the server).
+     */
+    internal fun isPortListening(port: Int): Boolean {
+        if (isPortListeningInProcNet(port)) return true
+        val bindTargets = listOf(
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+        )
+        for (host in bindTargets) {
+            val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: continue
+            try {
+                ServerSocket().use { s ->
+                    s.reuseAddress = false
+                    s.bind(InetSocketAddress(addr, port), 1)
+                }
+            } catch (_: BindException) {
+                return true
+            } catch (_: Throwable) {
+                // Address family unavailable on this host; continue probing remaining addresses.
+            }
         }
-    }.getOrDefault(false)
+        return false
+    }
 
-    private fun waitPortOpen(timeoutMs: Long): Boolean {
+    private fun isPortListeningInProcNet(port: Int): Boolean {
+        for (path in listOf("/proc/net/tcp6", "/proc/net/tcp")) {
+            val text = runCatching {
+                val f = File(path)
+                if (f.canRead()) f.readText() else null
+            }.getOrNull() ?: continue
+            if (parseProcNetTcpListening(text, port)) return true
+        }
+        return false
+    }
+
+    /**
+     * Pure parser for Linux `/proc/net/tcp` and `/proc/net/tcp6` rows.
+     * Matches local address ending in `:<4-hex-port>` with socket state `0A` (`TCP_LISTEN`).
+     */
+    internal fun parseProcNetTcpListening(procTable: String, port: Int): Boolean {
+        if (port !in 1..65535) return false
+        val hexSuffix = ":" + String.format(Locale.US, "%04X", port)
+        for (rawLine in procTable.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("sl")) continue
+            val cols = line.split(Regex("\\s+"))
+            if (cols.size < 4) continue
+            val localAddr = cols[1]
+            val state = cols[3]
+            if (state.equals("0A", ignoreCase = true) && localAddr.endsWith(hexSuffix, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun waitPortOpen(timeoutMs: Long, initialDelayMs: Long = 0L): Boolean {
+        if (initialDelayMs > 0L) Thread.sleep(initialDelayMs)
         val until = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < until) {
             if (isPortListening(AA_PORT)) return true
-            Thread.sleep(150L)
+            Thread.sleep(180L)
         }
         return isPortListening(AA_PORT)
     }
@@ -908,7 +994,7 @@ object HeadUnitShellWorker {
         val until = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < until) {
             if (!isPortListening(AA_PORT)) return true
-            Thread.sleep(120L)
+            Thread.sleep(150L)
         }
         return !isPortListening(AA_PORT)
     }

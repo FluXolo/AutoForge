@@ -69,10 +69,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private data class CockpitPalette(
     val bg: Color,
@@ -517,62 +514,85 @@ private fun HomeCockpitTab(
     val distUnit = if (useMph) "mi" else "km"
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Left big tile: Clock + Speedometer + Trip Summary
-        CockpitCard(
-            palette = palette,
-            modifier = Modifier.weight(1.05f).fillMaxHeight(),
-            onClick = { onOpenTab(BetterAutoTab.MAP_TRIP) },
+        // Left big tile: Live Road Map with floating Clock + Speedometer + Trip pills!
+        Box(
+            Modifier
+                .weight(1.1f)
+                .fillMaxHeight(),
         ) {
-            Text(
-                text = timeText,
-                style = TextStyle(
-                    color = palette.text,
-                    fontSize = if (compact) 46.sp else 58.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFeatureSettings = "tnum",
-                ),
+            BetterAutoLiveRoadMap(
+                trip = trip,
+                isDark = palette.isDark,
+                accentColor = palette.accent,
+                surfaceColor = palette.surface,
+                lineColor = palette.line,
+                textColor = palette.text,
+                mutedTextColor = palette.text2,
+                modifier = Modifier.fillMaxSize(),
+                interactive = false,
+                initialZoom = 16,
+                onTapNonInteractive = { onOpenTab(BetterAutoTab.MAP_TRIP) },
             )
-            Text(dateText, color = palette.text2, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+            // Top-left frosted Clock + Date chip
+            Column(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.surface.copy(alpha = 0.86f))
+                    .border(1.dp, palette.line, RoundedCornerShape(18.dp))
+                    .clickable { onOpenTab(BetterAutoTab.MAP_TRIP) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
-                Column {
+                Text(
+                    text = timeText,
+                    style = TextStyle(
+                        color = palette.text,
+                        fontSize = if (compact) 32.sp else 40.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                )
+                Text(dateText, color = palette.text2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            // Bottom-left frosted Live Speed + Heading + Trip Distance pill
+            Row(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(14.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(palette.surface.copy(alpha = 0.88f))
+                    .border(1.dp, palette.line, RoundedCornerShape(18.dp))
+                    .clickable { onOpenTab(BetterAutoTab.MAP_TRIP) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        stringResource(R.string.ba_speed_label).uppercase(),
-                        color = palette.text2,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
+                        if (trip.hasFix) speedVal.toString() else "--",
+                        style = TextStyle(
+                            color = palette.accent,
+                            fontSize = 34.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = "tnum",
+                        ),
                     )
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            if (trip.hasFix) speedVal.toString() else "--",
-                            style = TextStyle(
-                                color = palette.accent,
-                                fontSize = 42.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(speedUnit, color = palette.text2, fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
-                    }
+                    Spacer(Modifier.width(5.dp))
+                    Text(speedUnit, color = palette.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 5.dp))
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         if (trip.hasFix) trip.cardinalDirection() else "GPS",
                         color = palette.emerald,
-                        fontSize = 20.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
                         String.format(Locale.getDefault(), "%.1f %s", distVal, distUnit),
                         style = TextStyle(
                             color = palette.text2,
-                            fontSize = 16.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum",
                         ),
@@ -770,59 +790,68 @@ private fun MapTripCockpitTab(
     val secs = trip.elapsedSec % 60L
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Compass & Speedometer Dial
-        CockpitCard(palette = palette, modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(220.dp)) {
-                    val r = size.minDimension / 2f - 10f
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    drawCircle(
-                        color = palette.line,
-                        radius = r,
-                        center = Offset(cx, cy),
-                        style = Stroke(width = 6f),
-                    )
-                    // Heading tick
-                    val rad = ((trip.bearingDeg - 90f) * PI / 180.0)
-                    val px = cx + (r - 12f) * cos(rad).toFloat()
-                    val py = cy + (r - 12f) * sin(rad).toFloat()
-                    drawCircle(color = palette.accent, radius = 10f, center = Offset(px, py))
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        if (trip.hasFix) trip.cardinalDirection() else "GPS",
-                        color = palette.emerald,
-                        fontSize = 18.sp,
+        // Left 62%: Full interactive Live GPS Road Map with Zoom, Pan, Heading-Up & Speed badge!
+        Box(Modifier.weight(1.55f).fillMaxHeight()) {
+            BetterAutoLiveRoadMap(
+                trip = trip,
+                isDark = palette.isDark,
+                accentColor = palette.accent,
+                surfaceColor = palette.surface,
+                lineColor = palette.line,
+                textColor = palette.text,
+                mutedTextColor = palette.text2,
+                modifier = Modifier.fillMaxSize(),
+                interactive = true,
+                initialZoom = 16,
+            )
+            // Floating live Speed + Heading pill (bottom-left)
+            Row(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.surface.copy(alpha = 0.88f))
+                    .border(1.dp, palette.line, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    if (trip.hasFix) speed.toString() else "--",
+                    style = TextStyle(
+                        color = palette.accent,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.ExtraBold,
-                    )
-                    Text(
-                        if (trip.hasFix) speed.toString() else "--",
-                        style = TextStyle(
-                            color = palette.text,
-                            fontSize = 56.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    )
-                    Text(unit, color = palette.text2, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                }
+                        fontFeatureSettings = "tnum",
+                    ),
+                )
+                Text(unit, color = palette.text2, fontSize = 14.sp, modifier = Modifier.padding(bottom = 5.dp))
+                Text(
+                    if (trip.hasFix) trip.cardinalDirection() else "GPS",
+                    color = palette.emerald,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
             }
         }
 
-        // Trip stats + Navigation Launchers
-        Column(Modifier.weight(1.2f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Right 38%: Trip stats + Turn-by-Turn Navigation Launchers
+        Column(Modifier.weight(1.0f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             CockpitCard(palette = palette, modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Text(stringResource(R.string.ba_trip_title), color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Text(stringResource(R.string.ba_trip_title), color = palette.text, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TripMetric(palette, stringResource(R.string.ba_trip_distance), String.format(Locale.getDefault(), "%.1f %s", dist, distUnit))
                     TripMetric(palette, stringResource(R.string.ba_trip_time), String.format(Locale.getDefault(), "%02d:%02d", mins, secs))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TripMetric(palette, stringResource(R.string.ba_trip_avg), "$avg $unit")
                     TripMetric(palette, stringResource(R.string.ba_trip_max), "$max $unit")
                 }
                 Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickShortcutChip(palette, stringResource(R.string.ba_trip_reset)) { onResetTrip() }
                     QuickShortcutChip(palette, stringResource(R.string.ba_open_maps_aa), accent = true) { onSwitchToAa() }
                 }
@@ -831,7 +860,7 @@ private fun MapTripCockpitTab(
             CockpitCard(palette = palette, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     QuickShortcutChip(palette, "Google Maps", Modifier.weight(1f)) {

@@ -24,6 +24,7 @@ class AaSessionProbe(
         val port: Int = 5277,
         val connectTimeoutMs: Int = 5_000,
         val readTimeoutMs: Int = 15_000,
+        val handshakeTimeoutMs: Int = 0,
         val maxMessages: Int = 2_000,
         val versionMajor: Int? = null,
         val versionMinor: Int? = null,
@@ -52,6 +53,9 @@ class AaSessionProbe(
 
     @Volatile
     var onGaveUp: (() -> Unit)? = null
+
+    @Volatile
+    var onServerUnresponsive: (() -> Unit)? = null
 
     @Volatile
     var videoSink: ((timestampUs: Long, nal: ByteArray) -> Unit)? = null
@@ -140,6 +144,7 @@ class AaSessionProbe(
             put("port", config.port)
             put("connectTimeoutMs", config.connectTimeoutMs)
             put("readTimeoutMs", config.readTimeoutMs)
+            put("handshakeTimeoutMs", config.handshakeTimeoutMs)
             put("maxMessages", config.maxMessages)
             put("versionMajor", config.versionMajor ?: JSONObject.NULL)
             put("versionMinor", config.versionMinor ?: JSONObject.NULL)
@@ -183,6 +188,13 @@ class AaSessionProbe(
                     running.set(false)
                     cleanupMedia()
                     onGaveUp?.invoke()
+                }
+
+                override fun onServerUnresponsive() {
+                    if (active === this@AaSessionProbe) active = null
+                    running.set(false)
+                    cleanupMedia()
+                    onServerUnresponsive?.invoke()
                 }
 
                 override fun onVideoFrame(timestampUs: Long, nal: ByteArray) {

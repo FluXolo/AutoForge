@@ -25,6 +25,7 @@ class AaVideoDecoder(
     private val width: Int,
     private val height: Int,
     private val onFrameDropped: (() -> Unit)? = null,
+    private val onFatalError: (() -> Unit)? = null,
 ) {
 
     private var codec: MediaCodec? = null
@@ -56,7 +57,10 @@ class AaVideoDecoder(
             }
 
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-                Log.w(TAG, "decoder error", e)
+                Log.w(TAG, "decoder error (recoverable=${e.isRecoverable} transient=${e.isTransient})", e)
+                if (!e.isTransient) {
+                    onFatalError?.invoke()
+                }
             }
 
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
@@ -88,6 +92,14 @@ class AaVideoDecoder(
             }
             val buffer = c.getInputBuffer(index) ?: return
             buffer.clear()
+            if (nal.size > buffer.remaining()) {
+                Log.w(TAG, "dropping oversized NAL (${nal.size}B > ${buffer.remaining()}B) and requesting keyframe")
+                waitingForKeyFrame = true
+                c.queueInputBuffer(index, 0, 0, 0, 0)
+                dev.caraalink.diagnostics.PerfStats.incAaDecoderMisses()
+                onFrameDropped?.invoke()
+                return
+            }
             buffer.put(nal)
             c.queueInputBuffer(index, 0, nal.size, timestampUs, 0)
         } catch (e: Exception) {

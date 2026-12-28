@@ -26,4 +26,15 @@ class LinkPolicyTest {
         assertEquals(dev.caraalink.connection.WirelessPhase.FAILED, UsbLinkForegroundService.afterFailedAttempt(reconnectUntil = 120_000, now = 120_001))
         assertEquals(dev.caraalink.connection.WirelessPhase.FAILED, UsbLinkForegroundService.afterFailedAttempt(reconnectUntil = 0, now = 5_000))
     }
+
+    @Test
+    fun qdAbsentAccessoryStopsAfterGraceChecks() {
+        assertFalse(dev.caraalink.nativebridge.NativeBridge.qdAbsentAccessoryShouldStop(0))
+        assertFalse(dev.caraalink.nativebridge.NativeBridge.qdAbsentAccessoryShouldStop(1))
+        assertFalse(dev.caraalink.nativebridge.NativeBridge.qdAbsentAccessoryShouldStop(4))
+        assertTrue(dev.caraalink.nativebridge.NativeBridge.qdAbsentAccessoryShouldStop(5))
+        assertTrue(dev.caraalink.nativebridge.NativeBridge.qdAbsentAccessoryShouldStop(50))
+        assertEquals(1_500L, dev.caraalink.nativebridge.NativeBridge.qdReconnectDelayMs(1))
+        assertEquals(15_000L, dev.caraalink.nativebridge.NativeBridge.qdReconnectDelayMs(10))
+    }
 }

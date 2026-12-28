@@ -3,6 +3,7 @@
 use crate::connection_state::{CarLink, ConnectionPhase, ConnectionSnapshot, WirelessPhase};
 
 pub const MAX_CARBIT_RECONNECT_ATTEMPTS: i32 = 4;
+pub const MAX_QD_ABSENT_ACCESSORY_ATTEMPTS: i32 = 5;
 pub const QD_RECONNECT_DELAYS_MS: [i64; 5] = [1_500, 3_000, 5_000, 10_000, 15_000];
 
 pub fn should_stop_on_error(previous: ConnectionPhase, snapshot: &ConnectionSnapshot) -> bool {
@@ -29,6 +30,14 @@ pub fn qd_reconnect_delay_ms(attempt_1_based: usize) -> i64 {
         .saturating_sub(1)
         .min(QD_RECONNECT_DELAYS_MS.len() - 1);
     QD_RECONNECT_DELAYS_MS[idx]
+}
+
+/// Pure policy: stop retrying QDLink once the USB accessory has been physically absent
+/// for `MAX_QD_ABSENT_ACCESSORY_ATTEMPTS` consecutive checks (~30 s bounce grace),
+/// preventing infinite unplugged battery/wakelock loops while keeping unlimited retries
+/// whenever the car USB cable is actually still attached.
+pub fn qd_absent_accessory_should_stop(consecutive_absent: i32) -> bool {
+    consecutive_absent >= MAX_QD_ABSENT_ACCESSORY_ATTEMPTS
 }
 
 pub fn carbit_reconnect_delay_ms(attempt_1_based: i32) -> Option<i64> {
@@ -101,5 +110,14 @@ mod tests {
         assert_eq!(Some(8_000), carbit_reconnect_delay_ms(3));
         assert_eq!(Some(16_000), carbit_reconnect_delay_ms(4));
         assert_eq!(None, carbit_reconnect_delay_ms(5));
+    }
+
+    #[test]
+    fn qd_absent_accessory_stops_after_grace_attempts() {
+        assert!(!qd_absent_accessory_should_stop(0));
+        assert!(!qd_absent_accessory_should_stop(1));
+        assert!(!qd_absent_accessory_should_stop(4));
+        assert!(qd_absent_accessory_should_stop(5));
+        assert!(qd_absent_accessory_should_stop(20));
     }
 }

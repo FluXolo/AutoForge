@@ -62,6 +62,7 @@ class CarSession(
     private var pollThread: Thread? = null
 
     private var aaDecoder: AaVideoDecoder? = null
+    @Volatile private var aaRenderSurface: android.view.Surface? = null
     @Volatile private var directPassthroughActive = false
     @Volatile private var directAaConfig: AaServiceDiscovery.Config? = null
     @Volatile private var carEncoderSize: Pair<Int, Int> = 0 to 0
@@ -69,6 +70,7 @@ class CarSession(
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private val aaWatchdog = android.os.Handler(android.os.Looper.getMainLooper())
     private var watchdogRestartStreak = 0
+    private var serverSelfHealAttempts = 0
     private var inactiveSince = 0L
     private var statsAt = Triple(0L, 0L, 0L)
     private var statsLastMs = 0L
@@ -382,17 +384,21 @@ class CarSession(
         NativeBridge.carSessionStartWirelessQd(handle)
     }
 
-    fun restartAndroidAuto() {
+    fun restartAndroidAuto(forceRestartServer: Boolean = false) {
         if (released) return
-        logger.log("restartAndroidAuto requested by user")
+        val needsServerReset = forceRestartServer || AaSessionProbe.active?.hasReceivedVideo != true
+        logger.log("restartAndroidAuto requested by user (forceRestartServer=$needsServerReset)")
         directPassthroughActive = false
         directAaConfig = null
+        serverSelfHealAttempts = 0
         synchronized(directPointers) { directPointers.clear() }
         aaWatchdog.removeCallbacksAndMessages(null)
         AaSessionProbe.active?.stop()
         aaDecoder?.stop()
         aaDecoder = null
-        main.post { if (!released) openAndroidAuto() }
+        main.post {
+            if (!released) openAndroidAuto(forceAndroidAuto = true, forceRestartServer = needsServerReset)
+        }
     }
 
     private fun closeAa() {
@@ -471,7 +477,7 @@ class CarSession(
         )
     }
 
-    private fun openAndroidAuto(forceAndroidAuto: Boolean = false) {
+    private fun openAndroidAuto(forceAndroidAuto: Boolean = false, forceRestartServer: Boolean = false) {
         if (released) return
         val projMode = AppSettings.projectionMode(context)
         if (!forceAndroidAuto &&
@@ -481,7 +487,7 @@ class CarSession(
             openBetterAutoCockpit()
             return
         }
-        if (AaSessionProbe.active != null) {
+        if (!forceRestartServer && AaSessionProbe.active != null) {
             showAaSurface()
             return
         }
@@ -492,126 +498,183 @@ class CarSession(
             }
             openingAa = true
         }
-        display.showStatus(CarScreen.STARTING)
+        if (display.mode != CarDisplay.Mode.AA) {
+            display.showStatus(CarScreen.STARTING)
+        }
         if (AppSettings.deviceRole(context) == AppSettings.DeviceRole.CAR_DONGLE) {
             openAndroidAutoViaRelay()
             return
         }
         val companionMode = !forceAndroidAuto && projMode == AppSettings.ProjectionMode.BETTERAUTO_APP
-        logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting (companionBetterAuto=$companionMode)")
+        logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting (companionBetterAuto=$companionMode, forceRestartServer=$forceRestartServer)")
         Thread({
-            var startedViaShizuku = false
-            if (!AndroidAutoServer.isRunning()) {
-                startedViaShizuku = if (companionMode) {
-                    dev.caraalink.aa.HeadUnitAutoStart.startBetterAutoCompanion(context)
-                } else {
-                    dev.caraalink.aa.HeadUnitAutoStart.start(context)
+            try {
+                var startedViaShizuku = false
+                if (forceRestartServer && !companionMode && dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()) {
+                    display.updateAaStatus(context.getString(dev.caraalink.R.string.car_self_healing_aa))
+                    startedViaShizuku = dev.caraalink.aa.HeadUnitAutoStart.restartCleanly(context)
                 }
-                if (!startedViaShizuku && !AndroidAutoServer.isRunning()) {
-                    logger.log("openAndroidAuto: server not listening -- waiting for driver or unlock")
-                    openingAa = false
-                    main.post {
-                        if (released) return@post
-                        display.showStatus(CarScreen.WAITING)
-                        AndroidAutoServer.notifyNeedsTap(context)
-                        startServerPoll(SERVER_POLL_MS)
+                if (!AndroidAutoServer.isRunning()) {
+                    display.updateAaStatus(context.getString(dev.caraalink.R.string.car_starting_aa_server))
+                    startedViaShizuku = if (companionMode) {
+                        dev.caraalink.aa.HeadUnitAutoStart.startBetterAutoCompanion(context)
+                    } else {
+                        dev.caraalink.aa.HeadUnitAutoStart.start(context)
                     }
+                    if (!startedViaShizuku && !AndroidAutoServer.isRunning()) {
+                        logger.log("openAndroidAuto: server not listening -- waiting for driver or unlock")
+                        main.post {
+                            if (released) return@post
+                            display.showStatus(CarScreen.WAITING)
+                            AndroidAutoServer.notifyNeedsTap(context)
+                            startServerPoll(SERVER_POLL_MS)
+                        }
+                        return@Thread
+                    }
+                }
+                if (startedViaShizuku) Thread.sleep(250)
+                if (!mayAutoOpenAa(released, display.screen)) {
+                    logger.log("openAndroidAuto: unplugged or closed while starting -- not opening")
                     return@Thread
                 }
-            }
-            if (startedViaShizuku) Thread.sleep(250)
-            if (!mayAutoOpenAa(released, display.screen)) {
-                logger.log("openAndroidAuto: unplugged or closed while starting -- not opening")
+                display.updateAaStatus(context.getString(dev.caraalink.R.string.car_connecting_aa))
+                logger.log("openAndroidAuto: starting AA session probe")
+                val probe = AaSessionProbe(context)
+                probe.onEstablished = {
+                    serverSelfHealAttempts = 0
+                    AndroidAutoServer.cancelNeedsTap(context)
+                }
+                probe.onServerUnresponsive = { main.post { onAaServerUnresponsive() } }
+                probe.onGaveUp = { main.post { onAaNotResponding() } }
+                probe.start()
+                main.post { if (!released) showAaSurface() }
+            } catch (t: Throwable) {
+                logger.log("openAndroidAuto unexpected error: $t")
+                main.post { if (!released) onAaNotResponding() }
+            } finally {
                 openingAa = false
-                return@Thread
             }
-            logger.log("openAndroidAuto: starting AA session probe")
-            val probe = AaSessionProbe(context)
-            probe.onEstablished = { AndroidAutoServer.cancelNeedsTap(context) }
-            probe.onGaveUp = { main.post { onAaNotResponding() } }
-            probe.start()
-            openingAa = false
-            main.post { if (!released) showAaSurface() }
         }, "AA-server-check").start()
     }
 
     private fun openAndroidAutoViaRelay() {
         logger.log("openAndroidAuto: Car Dongle mode -- checking Auto-Pilot Reverse Relay & Classic Hotspot Relay")
         Thread({
-            var targetHost: String? = null
-            var targetPort = 0
-            var targetLabel = "Main Phone"
-            var usePin = true
-            var startedFallbackAutoPilot = false
-            while (!released && mayAutoOpenAa(released, display.screen)) {
-                val nativeWaaPort = dev.caraalink.relay.WirelessAaRfcommResponder.connectedLocalAaPort()
-                if (nativeWaaPort > 0) {
-                    targetHost = "127.0.0.1"
-                    targetPort = nativeWaaPort
-                    targetLabel = "Native Wireless AA"
-                    usePin = false
-                    break
+            try {
+                var targetHost: String? = null
+                var targetPort = 0
+                var targetLabel = "Main Phone"
+                var usePin = true
+                var startedFallbackAutoPilot = false
+                while (!released && mayAutoOpenAa(released, display.screen)) {
+                    val nativeWaaPort = dev.caraalink.relay.WirelessAaRfcommResponder.connectedLocalAaPort()
+                    if (nativeWaaPort > 0) {
+                        targetHost = "127.0.0.1"
+                        targetPort = nativeWaaPort
+                        targetLabel = "Native Wireless AA"
+                        usePin = false
+                        break
+                    }
+                    val reversePort = dev.caraalink.relay.AutoPilotWireless.dongleLocalAaPort()
+                    if (reversePort > 0) {
+                        targetHost = "127.0.0.1"
+                        targetPort = reversePort
+                        targetLabel = "Auto-Pilot"
+                        usePin = false
+                        break
+                    }
+                    val found = dev.caraalink.relay.RelayManager.discoverHost(context, 1_200L)
+                    if (found != null) {
+                        targetHost = found.ip
+                        targetPort = found.port
+                        targetLabel = "Relay (${found.name})"
+                        usePin = true
+                        break
+                    }
+                    // If Classic Hotspot Relay wasn't reachable and Auto-Pilot isn't running yet, start it now!
+                    if (!startedFallbackAutoPilot && AppSettings.autoPilotEnabled(context) &&
+                        !dev.caraalink.relay.AutoPilotWireless.isDongleActive()
+                    ) {
+                        startedFallbackAutoPilot = true
+                        dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(context)
+                    }
+                    Thread.sleep(400)
                 }
-                val reversePort = dev.caraalink.relay.AutoPilotWireless.dongleLocalAaPort()
-                if (reversePort > 0) {
-                    targetHost = "127.0.0.1"
-                    targetPort = reversePort
-                    targetLabel = "Auto-Pilot"
-                    usePin = false
-                    break
+                val hostIp = targetHost
+                if (hostIp == null || targetPort <= 0 || !mayAutoOpenAa(released, display.screen)) {
+                    return@Thread
                 }
-                val found = dev.caraalink.relay.RelayManager.discoverHost(context, 1_200L)
-                if (found != null) {
-                    targetHost = found.ip
-                    targetPort = found.port
-                    targetLabel = "Relay (${found.name})"
-                    usePin = true
-                    break
+                if (usePin) {
+                    // Connected via Classic Hotspot Relay: immediately shut down competing LocalOnlyHotspot,
+                    // BLE beacon, and Classic BT RFCOMM offers so 100% of 2.4 GHz airtime goes to AA video!
+                    dev.caraalink.relay.AutoPilotWireless.pauseForClassicRelay(context)
                 }
-                // If Classic Hotspot Relay wasn't reachable and Auto-Pilot isn't running yet, start it now!
-                if (!startedFallbackAutoPilot && AppSettings.autoPilotEnabled(context) &&
-                    !dev.caraalink.relay.AutoPilotWireless.isDongleActive()
-                ) {
-                    startedFallbackAutoPilot = true
-                    dev.caraalink.relay.AutoPilotWireless.startDongleAutoPilot(context)
+                logger.log("openAndroidAuto: connecting via $targetLabel at $hostIp:$targetPort")
+                ConnectionStateHolder.update { it.copy(wirelessProtocol = targetLabel) }
+                val probe = AaSessionProbe(
+                    context,
+                    AaSessionProbe.Config(
+                        host = hostIp,
+                        port = targetPort,
+                        maxAttempts = 3,
+                        retryDelayMs = 1_000L,
+                        relayPin = if (usePin) AppSettings.relayPin(context) else null,
+                    ),
+                )
+                probe.onEstablished = {
+                    serverSelfHealAttempts = 0
+                    AndroidAutoServer.cancelNeedsTap(context)
                 }
-                Thread.sleep(400)
-            }
-            val hostIp = targetHost
-            if (hostIp == null || targetPort <= 0 || !mayAutoOpenAa(released, display.screen)) {
-                openingAa = false
-                return@Thread
-            }
-            if (usePin) {
-                // Connected via Classic Hotspot Relay: immediately shut down competing LocalOnlyHotspot,
-                // BLE beacon, and Classic BT RFCOMM offers so 100% of 2.4 GHz airtime goes to AA video!
-                dev.caraalink.relay.AutoPilotWireless.pauseForClassicRelay(context)
-            }
-            logger.log("openAndroidAuto: connecting via $targetLabel at $hostIp:$targetPort")
-            ConnectionStateHolder.update { it.copy(wirelessProtocol = targetLabel) }
-            val probe = AaSessionProbe(
-                context,
-                AaSessionProbe.Config(
-                    host = hostIp,
-                    port = targetPort,
-                    maxAttempts = 3,
-                    retryDelayMs = 1_000L,
-                    relayPin = if (usePin) AppSettings.relayPin(context) else null,
-                ),
-            )
-            probe.onEstablished = { AndroidAutoServer.cancelNeedsTap(context) }
-            probe.onGaveUp = {
-                main.post {
-                    if (!released && mayAutoOpenAa(released, display.screen)) {
-                        logger.log("Relay AA probe gave up -- retrying discovery")
-                        onAaNotResponding()
+                probe.onServerUnresponsive = {
+                    main.post {
+                        if (!released && mayAutoOpenAa(released, display.screen)) {
+                            logger.log("Relay AA server unresponsive -- retrying discovery")
+                            onAaNotResponding()
+                        }
                     }
                 }
+                probe.onGaveUp = {
+                    main.post {
+                        if (!released && mayAutoOpenAa(released, display.screen)) {
+                            logger.log("Relay AA probe gave up -- retrying discovery")
+                            onAaNotResponding()
+                        }
+                    }
+                }
+                probe.start()
+                main.post { if (!released) showAaSurface() }
+            } catch (t: Throwable) {
+                logger.log("openAndroidAutoViaRelay unexpected error: $t")
+            } finally {
+                openingAa = false
             }
-            probe.start()
-            openingAa = false
-            main.post { if (!released) showAaSurface() }
         }, "AA-relay-discover").start()
+    }
+
+    /**
+     * Automatically recovers when local `127.0.0.1:5277` accepts TCP connections but sends
+     * zero bytes to `VERSION_REQUEST` twice in a row (wedged/zombie Android Auto server).
+     */
+    private fun onAaServerUnresponsive() {
+        if (!mayAutoOpenAa(released, display.screen)) return
+        if (AppSettings.deviceRole(context) == AppSettings.DeviceRole.CAR_DONGLE) {
+            onAaNotResponding()
+            return
+        }
+        if (serverSelfHealAttempts < MAX_SERVER_SELF_HEALS && dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()) {
+            serverSelfHealAttempts++
+            PerfStats.incAaReconnects()
+            dev.caraalink.diagnostics.DriveHealthStore.incAaReconnects()
+            logger.log(
+                "AA server wedged on 127.0.0.1:5277 -- automatic silent Shizuku self-heal " +
+                    "($serverSelfHealAttempts/$MAX_SERVER_SELF_HEALS)",
+            )
+            display.updateAaStatus(context.getString(dev.caraalink.R.string.car_self_healing_aa))
+            openAndroidAuto(forceAndroidAuto = true, forceRestartServer = true)
+            return
+        }
+        logger.log("AA server unresponsive and self-heal unavailable/exhausted ($serverSelfHealAttempts/$MAX_SERVER_SELF_HEALS)")
+        onAaNotResponding()
     }
 
     private fun onAaNotResponding() {
@@ -783,6 +846,8 @@ class CarSession(
             // Zero VirtualDisplay, zero AaVideoDecoder, zero CarVideoEncoder!
             return
         }
+        var presentationDecoder: AaVideoDecoder? = null
+        var presentationSurface: android.view.Surface? = null
         display.showAa(
             videoWidth = config.resolution.width,
             videoHeight = config.resolution.height,
@@ -796,26 +861,65 @@ class CarSession(
                     return@showAa
                 }
                 if (surface != null) {
-                    val dec = AaVideoDecoder(
-                        config.resolution.width,
-                        config.resolution.height,
-                        onFrameDropped = { myProbe?.requestKeyFrame() },
-                    )
-                    dec.start(surface)
-                    aaDecoder = dec
-                    myProbe?.attachVideoSink { ts, nal -> aaDecoder?.feed(ts, nal) }
+                    presentationSurface = surface
+                    aaRenderSurface = surface
+                    presentationDecoder = startAaDecoder(config.resolution.width, config.resolution.height, surface, myProbe)
                 } else {
                     if (display.mode != CarDisplay.Mode.AA && AaSessionProbe.active === myProbe) {
                         myProbe?.stop()
                     }
-                    aaDecoder?.stop()
-                    aaDecoder = null
+                    // Stop ONLY this presentation's decoder so a departing presentation can NEVER
+                    // tear down a newly attached replacement presentation's decoder/surface!
+                    val oldDec = presentationDecoder
+                    presentationDecoder = null
+                    oldDec?.stop()
+                    if (aaDecoder === oldDec) aaDecoder = null
+                    if (aaRenderSurface === presentationSurface) aaRenderSurface = null
+                    presentationSurface = null
                 }
             },
             onTouch = { pointers, actionIndex, action ->
                 AaSessionProbe.active?.sendTouch(pointers, actionIndex, action)
             },
+            onRestartAa = {
+                restartAndroidAuto(forceRestartServer = true)
+            },
+            onOpenBetterAuto = {
+                openBetterAutoCockpit()
+            },
         )
+    }
+
+    private fun startAaDecoder(
+        videoWidth: Int,
+        videoHeight: Int,
+        surface: android.view.Surface,
+        probe: AaSessionProbe?,
+    ): AaVideoDecoder? {
+        aaDecoder?.stop()
+        val dec = AaVideoDecoder(
+            videoWidth,
+            videoHeight,
+            onFrameDropped = { probe?.requestKeyFrame() },
+            onFatalError = {
+                main.post {
+                    val activeSurface = aaRenderSurface
+                    if (!released && !directPassthroughActive && activeSurface != null && activeSurface.isValid) {
+                        logger.log("recreating AA video decoder after hardware codec error")
+                        startAaDecoder(videoWidth, videoHeight, activeSurface, AaSessionProbe.active)
+                        AaSessionProbe.active?.requestKeyFrame()
+                    }
+                }
+            },
+        )
+        return runCatching { dec.start(surface) }
+            .onFailure { logger.log("AA video decoder start failed: $it") }
+            .map {
+                aaDecoder = dec
+                probe?.attachVideoSink { ts, nal -> aaDecoder?.feed(ts, nal) }
+                dec
+            }
+            .getOrNull()
     }
 
     private fun handleDirectPassthroughFrame(nal: ByteArray) {
@@ -939,8 +1043,9 @@ class CarSession(
         const val QD_MANUFACTURER = "Neusoft"
         private const val AA_WATCHDOG_CHECK_MS = 5_000L
         private const val AA_WATCHDOG_STALL_MS = 10_000L
-        private const val AA_WATCHDOG_STARTUP_MS = 60_000L
+        private const val AA_WATCHDOG_STARTUP_MS = 25_000L
         private const val AA_WATCHDOG_STALL_MAX_MS = 60_000L
+        private const val MAX_SERVER_SELF_HEALS = 2
         private const val SERVER_POLL_MS = 2_000L
         private const val NOT_RESPONDING_RETRY_MS = 5_000L
 

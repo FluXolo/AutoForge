@@ -102,6 +102,7 @@ pub fn is_listening(port: u16) -> bool {
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
     ];
     for addr in addrs {
         match TcpListener::bind(addr) {
@@ -1057,10 +1058,25 @@ mod tests {
     #[test]
     fn detects_listening_server_without_connecting() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert!(is_listening(port));
+        for _ in 0..5 {
+            assert!(is_listening(port));
+        }
+        assert!(
+            matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "is_listening must NEVER open a TCP connection to the listening server"
+        );
         drop(listener);
         assert!(!is_listening(port));
+
+        if let Ok(v6) = TcpListener::bind("[::1]:0") {
+            v6.set_nonblocking(true).unwrap();
+            let p6 = v6.local_addr().unwrap().port();
+            assert!(is_listening(p6));
+            assert!(matches!(v6.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock));
+            drop(v6);
+        }
     }
 
     #[test]

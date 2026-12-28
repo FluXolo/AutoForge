@@ -57,6 +57,18 @@ class HeadUnitAutoStartCmdTest {
         assertEquals("start", argv[5])
         assertEquals("skip_am", argv[8])
         assertFalse(argv.any { it.contains("/sh") })
+
+        val dmArgv = HeadUnitAutoStart.Cmd.silentWorker(
+            apk,
+            "start",
+            0,
+            HeadUnitAutoStart.AA_PACKAGE,
+            HeadUnitAutoStart.DEFAULT_SERVICE_CLASS,
+            skipDirectAm = true,
+            preferDm = true,
+        ).argv
+        assertEquals("prefer_dm", dmArgv[9])
+        assertFalse(dmArgv.any { it.contains("/sh") })
     }
 
     @Test(expected = IllegalArgumentException::class)

@@ -29,7 +29,8 @@ pub use drive_health::{
 pub use head_unit_ui::{inspect_head_unit_ui, HeadUnitUiDecision, AA_PACKAGE};
 pub use link_policy::{
     after_failed_attempt, carbit_reconnect_delay_ms, is_transport_io_failure,
-    qd_reconnect_delay_ms, should_stop_on_error, MAX_CARBIT_RECONNECT_ATTEMPTS,
+    qd_absent_accessory_should_stop, qd_reconnect_delay_ms, should_stop_on_error,
+    MAX_CARBIT_RECONNECT_ATTEMPTS, MAX_QD_ABSENT_ACCESSORY_ATTEMPTS,
 };
 pub use obd2::{
     compute_boost_kpa, decode_j2012_code, describe_dtc, is_clear_dtc_ack, kpa_to_psi,

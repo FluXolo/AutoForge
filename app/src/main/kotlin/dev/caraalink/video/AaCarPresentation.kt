@@ -3,8 +3,11 @@ package dev.caraalink.video
 import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Display
@@ -15,6 +18,8 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 
 /**
@@ -44,12 +49,24 @@ class AaCarPresentation(
     private val heightMargin: Int = 0,
     private val onSurface: (Surface?) -> Unit,
     private val onTouch: (pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit,
+    private val onRestartAa: (() -> Unit)? = null,
+    private val onOpenBetterAuto: (() -> Unit)? = null,
 ) : Presentation(context, display) {
 
     private var surface: Surface? = null
     private val touchLogger = dev.caraalink.diagnostics.DiagnosticLogger(context, "aa-touch")
     private val hudHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var hudTick: Runnable? = null
+    private var escapeReveal: Runnable? = null
+    private var statusSubtitleView: TextView? = null
+
+    fun updateStatusText(message: String?) {
+        val v = statusSubtitleView ?: return
+        if (!message.isNullOrBlank()) {
+            v.text = message
+            v.visibility = View.VISIBLE
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,12 +75,88 @@ class AaCarPresentation(
         val area = FrameLayout(context)
         val texture = TextureView(context)
         val customStartup = dev.caraalink.settings.AppSettings.carStartupMessage(context).trim()
-        val starting = TextView(context).apply {
-            if (customStartup.isNotEmpty()) text = customStartup else setText(dev.caraalink.R.string.car_starting)
-            textSize = 24f
-            setTextColor(Color.WHITE)
+
+        val statusSubtitle = TextView(context).apply {
+            setText(dev.caraalink.R.string.car_connecting_aa)
+            textSize = 17f
+            setTextColor(Color.parseColor("#B29D9A"))
             gravity = Gravity.CENTER
+            setPadding(dp(24), dp(8), dp(24), 0)
         }
+        statusSubtitleView = statusSubtitle
+
+        val escapeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            alpha = 0f
+            setPadding(dp(16), dp(24), dp(16), 0)
+        }
+        onRestartAa?.let { cb ->
+            escapeRow.addView(
+                startupActionButton(
+                    label = dev.caraalink.R.string.car_restart_aa,
+                    fillColor = Color.parseColor("#B7351B"),
+                    strokeColor = Color.parseColor("#E85D3F"),
+                    onClick = {
+                        updateStatusText(context.getString(dev.caraalink.R.string.car_self_healing_aa))
+                        cb()
+                    },
+                ),
+            )
+        }
+        onOpenBetterAuto?.let { cb ->
+            escapeRow.addView(
+                startupActionButton(
+                    label = dev.caraalink.R.string.car_open_betterauto,
+                    fillColor = Color.parseColor("#1A1212"),
+                    strokeColor = Color.parseColor("#E85D3F"),
+                    onClick = cb,
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginStart = dp(16) }
+                },
+            )
+        }
+
+        val startupOverlay = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0E0A0A"))
+            setPadding(dp(48), dp(24), dp(48), dp(24))
+            isClickable = true
+            addView(
+                TextView(context).apply {
+                    if (customStartup.isNotEmpty()) text = customStartup else setText(dev.caraalink.R.string.car_starting)
+                    textSize = 28f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#F7F1F0"))
+                    gravity = Gravity.CENTER
+                },
+            )
+            addView(statusSubtitle)
+            addView(
+                ProgressBar(context).apply {
+                    indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#E85D3F"))
+                },
+                LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(18) },
+            )
+            if (escapeRow.childCount > 0) {
+                addView(escapeRow)
+            }
+        }
+
+        val reveal = Runnable {
+            if (startupOverlay.visibility == View.VISIBLE && escapeRow.childCount > 0) {
+                escapeRow.visibility = View.VISIBLE
+                escapeRow.animate().alpha(1f).setDuration(250L).start()
+            }
+        }
+        escapeReveal = reveal
+        hudHandler.postDelayed(reveal, ESCAPE_REVEAL_MS)
+
         texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                 st.setDefaultBufferSize(videoWidth, videoHeight)
@@ -77,7 +170,10 @@ class AaCarPresentation(
                 return true
             }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                if (starting.visibility != View.GONE) starting.visibility = View.GONE
+                if (startupOverlay.visibility != View.GONE) {
+                    escapeReveal?.let { hudHandler.removeCallbacks(it) }
+                    startupOverlay.visibility = View.GONE
+                }
             }
         }
         // Multi-touch (pinch/rotate): AA's TouchEvent.touch_location is a
@@ -145,7 +241,7 @@ class AaCarPresentation(
             }
         }
         root.addView(area, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(starting, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(startupOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // Compact optional OBD-II live telemetry pill (zero touch interception).
         val obdPill = TextView(context).apply {
@@ -205,12 +301,39 @@ class AaCarPresentation(
     }
 
     override fun onStop() {
+        escapeReveal?.let { hudHandler.removeCallbacks(it) }
+        escapeReveal = null
         hudTick?.let { hudHandler.removeCallbacks(it) }
         hudTick = null
+        statusSubtitleView = null
         super.onStop()
+    }
+
+    private fun startupActionButton(
+        label: Int,
+        fillColor: Int,
+        strokeColor: Int,
+        onClick: () -> Unit,
+    ) = TextView(context).apply {
+        setText(label)
+        textSize = 17f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.WHITE)
+        setPadding(dp(26), dp(13), dp(26), dp(13))
+        background = GradientDrawable().apply {
+            setColor(fillColor)
+            setStroke(dp(2), strokeColor)
+            cornerRadius = dp(28).toFloat()
+        }
+        isClickable = true
+        setOnClickListener { onClick() }
     }
 
     private fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), context.resources.displayMetrics,
     ).toInt()
+
+    private companion object {
+        const val ESCAPE_REVEAL_MS = 6_000L
+    }
 }

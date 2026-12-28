@@ -9,6 +9,7 @@ interface AaSessionCallback {
     fun resolveDiscoveryConfigJson(): String
     fun onEstablished()
     fun onGaveUp()
+    fun onServerUnresponsive()
     fun onVideoFrame(timestampUs: Long, nal: ByteArray)
     fun onAudioCodecConfig(csd0: ByteArray)
     fun onAudioFrame(frame: ByteArray)
@@ -111,6 +112,7 @@ object NativeBridge {
     @JvmStatic external fun afterFailedAttempt(reconnectUntil: Long, nowMs: Long): Int
     @JvmStatic external fun isTransportIoFailure(reason: String): Boolean
     @JvmStatic external fun qdReconnectDelayMs(attempt: Int): Long
+    @JvmStatic external fun qdAbsentAccessoryShouldStop(consecutiveAbsent: Int): Boolean
     @JvmStatic external fun carbitReconnectDelayMs(attempt: Int): Long
     @JvmStatic external fun videoDpiAuto(width: Int, height: Int): Int
     @JvmStatic external fun isNightMode(lat: Double, lon: Double, epochMillis: Long): Boolean

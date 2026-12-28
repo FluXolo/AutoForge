@@ -31,6 +31,8 @@ pub struct AaSessionConfigDto {
     pub connect_timeout_ms: u64,
     #[serde(default = "default_read_timeout")]
     pub read_timeout_ms: u64,
+    #[serde(default)]
+    pub handshake_timeout_ms: u64,
     #[serde(default = "default_max_messages")]
     pub max_messages: usize,
     pub version_major: Option<u16>,
@@ -74,6 +76,7 @@ impl From<&AaSessionConfigDto> for AaSessionConfig {
             port: d.port,
             connect_timeout_ms: d.connect_timeout_ms,
             read_timeout_ms: d.read_timeout_ms,
+            handshake_timeout_ms: d.handshake_timeout_ms,
             max_messages: d.max_messages,
             version_major: d.version_major,
             version_minor: d.version_minor,
@@ -245,6 +248,14 @@ impl AaSessionCallbacks for JniAaCallbacks {
         let Some(cb) = self.cb_ref() else { return };
         attach_and_call(&self.vm, (), |env| {
             env.call_method(cb.as_obj(), "onGaveUp", "()V", &[])?;
+            Ok(())
+        });
+    }
+
+    fn on_server_unresponsive(&self) {
+        let Some(cb) = self.cb_ref() else { return };
+        attach_and_call(&self.vm, (), |env| {
+            env.call_method(cb.as_obj(), "onServerUnresponsive", "()V", &[])?;
             Ok(())
         });
     }

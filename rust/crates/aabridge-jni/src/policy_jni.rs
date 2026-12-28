@@ -16,7 +16,7 @@ use bridge_core::display_math::{compute_aa_display_layout, map_aa_touch};
 use bridge_core::head_unit_ui::inspect_head_unit_ui;
 use bridge_core::link_policy::{
     after_failed_attempt, carbit_reconnect_delay_ms, is_transport_io_failure,
-    qd_reconnect_delay_ms, should_stop_on_error,
+    qd_absent_accessory_should_stop, qd_reconnect_delay_ms, should_stop_on_error,
 };
 use bridge_core::obd2::{
     compute_boost_kpa, is_clear_dtc_ack, parse_atrv_volts, parse_dtc_response,
@@ -353,6 +353,19 @@ pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_qdReconnectD
     attempt: jint,
 ) -> jlong {
     catch_or(6_000, || qd_reconnect_delay_ms(attempt.max(0) as usize))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_caraalink_nativebridge_NativeBridge_qdAbsentAccessoryShouldStop<
+    'local,
+>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    consecutive_absent: jint,
+) -> jboolean {
+    catch_or(0, || {
+        to_jboolean(qd_absent_accessory_should_stop(consecutive_absent))
+    })
 }
 
 #[no_mangle]

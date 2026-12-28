@@ -79,6 +79,7 @@ object DayNightController {
         }
     }
 
+    @Synchronized
     fun start(context: Context) {
         val app = context.applicationContext
         appContext = app
@@ -99,6 +100,7 @@ object DayNightController {
         mainHandler.postDelayed(solarTick, SOLAR_TICK_MS)
     }
 
+    @Synchronized
     fun stop() {
         running = false
         mainHandler.removeCallbacks(solarTick)

@@ -18,6 +18,9 @@ use crate::service_discovery::{AaServiceDiscovery, ServiceDiscoveryConfig};
 use crate::tls_channel::{AaTlsChannel, TlsChannelError};
 
 const SHUTDOWN_ACK_TIMEOUT_MS: u64 = 1_000;
+const LOOPBACK_HANDSHAKE_TIMEOUT_MS: u64 = 3_500;
+const RELAY_HANDSHAKE_TIMEOUT_MS: u64 = 6_000;
+const UNRESPONSIVE_VERSION_TIMEOUT_STREAK: usize = 2;
 const SENSOR_SPEED: i64 = 3;
 const SENSOR_PARKING_BRAKE: i64 = 7;
 const SENSOR_GEAR: i64 = 8;
@@ -39,6 +42,9 @@ pub struct AaSessionConfig {
     pub port: u16,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
+    /// Optional faster read timeout strictly for Rung 1 (`VERSION_REQUEST`) & Rung 2 (TLS).
+    /// `0` auto-selects 3.5 s on loopback (`127.0.0.1`) and 6 s over Wi-Fi relay.
+    pub handshake_timeout_ms: u64,
     pub max_messages: usize,
     pub version_major: Option<u16>,
     pub version_minor: Option<u16>,
@@ -55,6 +61,7 @@ impl Default for AaSessionConfig {
             port: 5277,
             connect_timeout_ms: 5_000,
             read_timeout_ms: 15_000,
+            handshake_timeout_ms: 0,
             max_messages: 2_000,
             version_major: None,
             version_minor: None,
@@ -78,6 +85,9 @@ pub trait AaSessionCallbacks: Send + Sync + 'static {
     fn resolve_discovery_config(&self) -> ServiceDiscoveryConfig;
     fn on_established(&self);
     fn on_gave_up(&self);
+    /// Fired when TCP accepts connections on `host:port` but sends zero bytes in response
+    /// to `VERSION_REQUEST` twice in a row (wedged/zombie AA head unit server).
+    fn on_server_unresponsive(&self) {}
     fn on_video_frame(&self, timestamp_us: i64, nal: &[u8]);
     fn on_audio_codec_config(&self, csd0: &[u8]);
     fn on_audio_frame(&self, frame: &[u8]);
@@ -88,7 +98,14 @@ pub trait AaSessionCallbacks: Send + Sync + 'static {
 
 enum AttemptError {
     Retryable(String),
+    VersionTimeout(String),
     Fatal(String),
+}
+
+enum AttemptOutcome {
+    Continue,
+    VersionTimeout,
+    Stop,
 }
 
 enum TouchCmd {
@@ -626,8 +643,33 @@ impl AaSession {
         );
     }
 
+    fn effective_handshake_timeout_ms(&self) -> u64 {
+        if self.config.handshake_timeout_ms > 0 {
+            return self.config.handshake_timeout_ms;
+        }
+        let trimmed = self.config.host.trim();
+        let is_local = trimmed.eq_ignore_ascii_case("localhost")
+            || trimmed
+                .trim_matches(|c| c == '[' || c == ']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        let has_relay = self
+            .config
+            .relay_pin
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        let cap = self.config.read_timeout_ms.max(1_000);
+        if is_local && !has_relay {
+            LOOPBACK_HANDSHAKE_TIMEOUT_MS.min(cap)
+        } else {
+            RELAY_HANDSHAKE_TIMEOUT_MS.min(cap)
+        }
+    }
+
     fn run_loop(self: &Arc<Self>) {
         let mut attempt = 0usize;
+        let mut version_timeout_streak = 0usize;
+        let mut triggered_unresponsive = false;
         while self.running.load(Ordering::SeqCst)
             && (self.ever_established.load(Ordering::SeqCst) || attempt < self.config.max_attempts)
         {
@@ -641,14 +683,30 @@ impl AaSession {
                     self.config.max_attempts
                 ));
             }
-            if !self.attempt_once() {
-                break;
+            match self.attempt_once() {
+                AttemptOutcome::Stop => break,
+                AttemptOutcome::VersionTimeout => {
+                    version_timeout_streak += 1;
+                    if !self.ever_established.load(Ordering::SeqCst)
+                        && version_timeout_streak >= UNRESPONSIVE_VERSION_TIMEOUT_STREAK
+                    {
+                        self.callbacks.log(&format!(
+                            "AA server accepted TCP but sent no VERSION_RESPONSE {version_timeout_streak}x in a row -- server wedged/unresponsive"
+                        ));
+                        triggered_unresponsive = true;
+                        break;
+                    }
+                }
+                AttemptOutcome::Continue => {
+                    version_timeout_streak = 0;
+                }
             }
             if !self.running.load(Ordering::SeqCst) {
                 break;
             }
             if self.ever_established.load(Ordering::SeqCst) {
                 attempt = 0;
+                version_timeout_streak = 0;
             }
             let delay =
                 Duration::from_millis(backoff_delay_ms(attempt, self.config.retry_delay_ms));
@@ -660,19 +718,24 @@ impl AaSession {
                 waited += slice;
             }
         }
-        if self.running.load(Ordering::SeqCst) {
-            self.callbacks
-                .log(&format!("gave up after {attempt} attempt(s)"));
-            self.callbacks.on_gave_up();
-        }
+        let still_running = self.running.load(Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         if let Some(sock) = self.socket.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = sock.shutdown(Shutdown::Both);
         }
         self.shutdown_executors();
+        if still_running {
+            if triggered_unresponsive {
+                self.callbacks.on_server_unresponsive();
+            } else {
+                self.callbacks
+                    .log(&format!("gave up after {attempt} attempt(s)"));
+                self.callbacks.on_gave_up();
+            }
+        }
     }
 
-    fn attempt_once(self: &Arc<Self>) -> bool {
+    fn attempt_once(self: &Arc<Self>) -> AttemptOutcome {
         let result = self.attempt_inner();
         self.is_connection_active.store(false, Ordering::SeqCst);
         self.sensor_channel_open.store(false, Ordering::SeqCst);
@@ -698,14 +761,18 @@ impl AaSession {
             let _ = sock.shutdown(Shutdown::Both);
         }
         match result {
-            Ok(_) => true,
+            Ok(_) => AttemptOutcome::Continue,
             Err(AttemptError::Fatal(e)) => {
                 self.callbacks.log(&format!("fatal: {e}"));
-                false
+                AttemptOutcome::Stop
+            }
+            Err(AttemptError::VersionTimeout(e)) => {
+                self.callbacks.log(&format!("failed: {e}"));
+                AttemptOutcome::VersionTimeout
             }
             Err(AttemptError::Retryable(e)) => {
                 self.callbacks.log(&format!("failed: {e}"));
-                true
+                AttemptOutcome::Continue
             }
         }
     }
@@ -723,7 +790,8 @@ impl AaSession {
         )
         .map_err(|e| AttemptError::Retryable(format!("tcp connect: {e}")))?;
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(self.config.read_timeout_ms)));
+        let hs_timeout_ms = self.effective_handshake_timeout_ms();
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(hs_timeout_ms)));
         if let Some(ref pin) = self.config.relay_pin {
             if !pin.trim().is_empty() {
                 match crate::relay::client_handshake(&mut stream, pin) {
@@ -771,8 +839,18 @@ impl AaSession {
             .and_then(|_| stream.flush())
             .map_err(|e| AttemptError::Retryable(format!("version write: {e}")))?;
 
-        let response = AaFraming::read_frame(&mut stream)
-            .map_err(|e| AttemptError::Retryable(format!("version read: {e}")))?;
+        let response = AaFraming::read_frame(&mut stream).map_err(|e| {
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) {
+                AttemptError::VersionTimeout(format!(
+                    "version read timeout ({hs_timeout_ms}ms): {e}"
+                ))
+            } else {
+                AttemptError::Retryable(format!("version read: {e}"))
+            }
+        })?;
         let version_id = AaFraming::control_message_id(&response.payload);
         if version_id != Some(AaFraming::MSG_VERSION_RESPONSE) || response.payload.len() < 6 {
             self.callbacks.log(&format!(
@@ -804,6 +882,9 @@ impl AaSession {
         }
 
         self.callbacks.log("TLS ESTABLISHED TLSv1.2");
+
+        // Switch from the snappy handshake timeout to the steady-state session read timeout.
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(self.config.read_timeout_ms)));
 
         let reader = stream
             .try_clone()
@@ -1964,5 +2045,156 @@ mod tests {
         assert_eq!(2_000, backoff_delay_ms(4, 2_000));
         assert_eq!(2_000, backoff_delay_ms(9, 2_000));
         assert_eq!(500, backoff_delay_ms(4, 500));
+    }
+
+    #[test]
+    fn handshake_timeout_defaults_differentiate_loopback_and_relay() {
+        let cert_pem = include_bytes!("../../../../app/src/main/assets/aa/headunit.crt");
+        let key_pem = include_bytes!("../../../../app/src/main/assets/aa/headunit.key");
+        let id = AaIdentity::from_pem(cert_pem, key_pem, "test").unwrap();
+
+        let local = AaSession::new(AaSessionConfig::default(), id.clone(), SyncCallbacks::new());
+        assert_eq!(
+            LOOPBACK_HANDSHAKE_TIMEOUT_MS,
+            local.effective_handshake_timeout_ms()
+        );
+
+        let relay = AaSession::new(
+            AaSessionConfig {
+                host: "192.168.43.1".to_string(),
+                relay_pin: Some("1234".to_string()),
+                ..Default::default()
+            },
+            id.clone(),
+            SyncCallbacks::new(),
+        );
+        assert_eq!(
+            RELAY_HANDSHAKE_TIMEOUT_MS,
+            relay.effective_handshake_timeout_ms()
+        );
+
+        let explicit = AaSession::new(
+            AaSessionConfig {
+                handshake_timeout_ms: 450,
+                ..Default::default()
+            },
+            id,
+            SyncCallbacks::new(),
+        );
+        assert_eq!(450, explicit.effective_handshake_timeout_ms());
+    }
+
+    #[test]
+    fn wedged_silent_server_triggers_on_server_unresponsive_fast() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct WedgedCallbacks {
+            unresponsive: (Mutex<bool>, Condvar),
+            gave_up: AtomicBool,
+        }
+        impl AaSessionCallbacks for WedgedCallbacks {
+            fn log(&self, _line: &str) {}
+            fn log_bytes(&self, _direction: &str, _bytes: &[u8]) {}
+            fn verbose_logging(&self) -> bool {
+                false
+            }
+            fn hex_preview(&self, _data: &[u8]) -> String {
+                String::new()
+            }
+            fn night_mode(&self) -> Option<bool> {
+                None
+            }
+            fn resolve_discovery_config(&self) -> ServiceDiscoveryConfig {
+                ServiceDiscoveryConfig::default()
+            }
+            fn on_established(&self) {}
+            fn on_gave_up(&self) {
+                self.gave_up.store(true, Ordering::SeqCst);
+            }
+            fn on_server_unresponsive(&self) {
+                let (lock, cv) = &self.unresponsive;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            fn on_video_frame(&self, _timestamp_us: i64, _nal: &[u8]) {}
+            fn on_audio_codec_config(&self, _csd0: &[u8]) {}
+            fn on_audio_frame(&self, _frame: &[u8]) {}
+            fn on_audio_stop(&self) {}
+            fn on_mic_start(&self) {}
+            fn on_mic_stop(&self) {}
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let stop_srv = Arc::new(AtomicBool::new(false));
+        let acc_clone = Arc::clone(&accepted);
+        let stop_clone = Arc::clone(&stop_srv);
+        listener.set_nonblocking(true).unwrap();
+
+        // Mock wedged Android Auto server: accepts TCP and holds sockets open sending 0 bytes.
+        let srv_thread = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((sock, _)) => {
+                        acc_clone.fetch_add(1, Ordering::SeqCst);
+                        held.push(sock);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            drop(held);
+        });
+
+        let cert_pem = include_bytes!("../../../../app/src/main/assets/aa/headunit.crt");
+        let key_pem = include_bytes!("../../../../app/src/main/assets/aa/headunit.key");
+        let id = AaIdentity::from_pem(cert_pem, key_pem, "test").unwrap();
+        let cb = Arc::new(WedgedCallbacks {
+            unresponsive: (Mutex::new(false), Condvar::new()),
+            gave_up: AtomicBool::new(false),
+        });
+        let cfg = AaSessionConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            handshake_timeout_ms: 200,
+            read_timeout_ms: 15_000,
+            max_attempts: 8,
+            retry_delay_ms: 250,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let session = AaSession::new(cfg, id, cb.clone());
+        assert!(session.start());
+
+        let (lock, cv) = &cb.unresponsive;
+        let guard = lock.lock().unwrap();
+        let (guard, timeout) = cv
+            .wait_timeout_while(guard, Duration::from_secs(4), |fired| !*fired)
+            .unwrap();
+        let elapsed = started.elapsed();
+        stop_srv.store(true, Ordering::SeqCst);
+        let _ = srv_thread.join();
+
+        assert!(
+            !timeout.timed_out() && *guard,
+            "expected fast on_server_unresponsive callback on wedged silent server"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "should trigger in ~650ms, not hang 120s (took {elapsed:?})"
+        );
+        assert_eq!(
+            UNRESPONSIVE_VERSION_TIMEOUT_STREAK,
+            accepted.load(Ordering::SeqCst),
+            "must bail out after exactly 2 silent version timeouts"
+        );
+        assert!(
+            !cb.gave_up.load(Ordering::SeqCst),
+            "on_gave_up must not double-fire when on_server_unresponsive handles recovery"
+        );
     }
 }

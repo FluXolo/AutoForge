@@ -99,6 +99,10 @@ fun rememberServerRunning(): Boolean {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
+                if (HeadUnitAutoStart.isTransitioning) {
+                    delay(500L)
+                    continue
+                }
                 running = withContext(Dispatchers.IO) { AndroidAutoServer.isRunning() }
                 delay(SERVER_POLL_MS)
             }

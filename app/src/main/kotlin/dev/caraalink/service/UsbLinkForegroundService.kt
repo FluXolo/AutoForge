@@ -67,9 +67,13 @@ class UsbLinkForegroundService : Service() {
     // up instead of retrying forever.
     private var transportReconnectAttempts = 0
     private var transportReconnectRunnable: Runnable? = null
+    private var consecutiveAbsentAccessory = 0
+    private var forceResetRunnable: Runnable? = null
+    private var resettingLink = false
     private var lastCableAttachElapsedMs = 0L
     private var lastCableAccessoryKey: String? = null
     private var stopping = false
+    @Volatile private var destroyed = false
 
     private val wirelessLog by lazy { DiagnosticLogger(this, "wireless") }
     private val phoneLog by lazy { DiagnosticLogger(this, "phone") }
@@ -84,15 +88,19 @@ class UsbLinkForegroundService : Service() {
     private var qdRearmRunnable: Runnable? = null
     private var reconnectUntil = 0L
 
-    private val stateListener: (ConnectionSnapshot) -> Unit = {
-        updateNotification(it)
-        // A reconnect that streams again refills the budget; a dead link never streams, so it still gives up.
-        if (it.phase == ConnectionPhase.STREAMING && it.link == CarLink.WIRELESS && it.wireless != WirelessPhase.IDLE) {
-            handler.post { onWirelessStreaming() }
-        }
-        if (it.phase == ConnectionPhase.STREAMING) {
-            handler.post { transportReconnectAttempts = 0 }
-            AppSettings.setCarConnectedOnce(this)
+    private val stateListener: (ConnectionSnapshot) -> Unit = { snap ->
+        handler.post {
+            if (destroyed || activeInstance !== this) return@post
+            updateNotification(snap)
+            // A reconnect that streams again refills the budget; a dead link never streams, so it still gives up.
+            if (snap.phase == ConnectionPhase.STREAMING && snap.link == CarLink.WIRELESS && snap.wireless != WirelessPhase.IDLE) {
+                onWirelessStreaming()
+            }
+            if (snap.phase == ConnectionPhase.STREAMING) {
+                transportReconnectAttempts = 0
+                consecutiveAbsentAccessory = 0
+                AppSettings.setCarConnectedOnce(this)
+            }
         }
     }
 
@@ -108,6 +116,10 @@ class UsbLinkForegroundService : Service() {
             transportReconnectRunnable?.let { handler.removeCallbacks(it) }
             transportReconnectRunnable = null
             transportReconnectAttempts = 0
+            consecutiveAbsentAccessory = 0
+            forceResetRunnable?.let { handler.removeCallbacks(it) }
+            forceResetRunnable = null
+            resettingLink = false
             lastCableAccessoryKey = null
             lastCableAttachElapsedMs = 0L
             pendingAccessory = null
@@ -201,6 +213,8 @@ class UsbLinkForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
+        activeInstance = this
         createNotificationChannel()
         registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -294,7 +308,10 @@ class UsbLinkForegroundService : Service() {
                 Thread({
                     runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this, fromPrewarm = true) }
                     handler.post {
-                        if (session == null && !pocketRelayMode && !wirelessQdMode) {
+                        if (!destroyed && activeInstance === this &&
+                            session == null && pendingAccessory == null &&
+                            !pocketRelayMode && !wirelessQdMode && wirelessLink == null
+                        ) {
                             stopSelfCleanly()
                         }
                     }
@@ -358,6 +375,10 @@ class UsbLinkForegroundService : Service() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
         transportReconnectAttempts = 0
+        consecutiveAbsentAccessory = 0
+        forceResetRunnable?.let { handler.removeCallbacks(it) }
+        forceResetRunnable = null
+        resettingLink = false
         stopping = false
         // CRASH SEEN ON REAL HARDWARE (claude/roadmap.md): starting a
         // connectedDevice-typed foreground service throws SecurityException
@@ -400,6 +421,17 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun beginSession(accessory: UsbAccessory, @Suppress("UNUSED_PARAMETER") fresh: Boolean = false) {
+        if (destroyed || stopping || activeInstance !== this) {
+            Log.i(TAG, "beginSession: ignored on inactive/destroyed service instance")
+            return
+        }
+        // Any scheduled reconnect timer is now superseded by this live session start.
+        transportReconnectRunnable?.let { handler.removeCallbacks(it) }
+        transportReconnectRunnable = null
+        forceResetRunnable?.let { handler.removeCallbacks(it) }
+        forceResetRunnable = null
+        resettingLink = false
+
         // Stop a wireless session while link is still WIRELESS, so its ERROR can't stop the service.
         // It keeps Android Auto running, and the cable session attaches to it (openAndroidAuto).
         if (ConnectionStateHolder.snapshot.link == CarLink.WIRELESS) {
@@ -412,13 +444,14 @@ class UsbLinkForegroundService : Service() {
         lateinit var s: CarSession
         s = CarSession(this, accessory) { reason ->
             handler.post {
+                if (destroyed || activeInstance !== this) return@post
                 Log.i(TAG, "session ended: $reason")
                 // A replaced session's end must not stop the service under the new one.
                 if (session !== s) return@post
                 session = null
-                if (!stopping && isTransportIoFailure(reason) && pendingAccessory != null) {
+                if (!stopping && !resettingLink && isTransportIoFailure(reason) && pendingAccessory != null) {
                     scheduleTransportReconnect()
-                } else {
+                } else if (!resettingLink) {
                     stopSelfCleanly()
                 }
             }
@@ -427,15 +460,19 @@ class UsbLinkForegroundService : Service() {
         if (!s.start()) {
             ConnectionStateHolder.update { it.copy(phase = ConnectionPhase.ERROR, lastError = "openAccessory() returned null") }
             session = null
-            // openAccessory() can fail this way for a beat right after a
-            // physical USB-C reconnect (uevent port0-partner "add" lands a
-            // few hundred ms before the accessory is actually openable) --
-            // confirmed live: a reconnect attempt landed here mid-retry
-            // sequence and this unconditionally called stopSelfCleanly(),
-            // throwing away the remaining retry budget even though the
-            // accessory physically came back ~4s later. Route through the
-            // same retry path as a transport read/write failure instead of
-            // giving up on the first miss.
+            val stillAttached = isAccessoryPhysicallyAttached(accessory)
+            if (!stillAttached) {
+                consecutiveAbsentAccessory++
+                if (NativeBridge.qdAbsentAccessoryShouldStop(consecutiveAbsentAccessory)) {
+                    Log.i(TAG, "beginSession: USB accessory absent for $consecutiveAbsentAccessory checks -- stopping cleanly")
+                    pendingAccessory = null
+                    stopping = true
+                    stopSelfCleanly()
+                    return
+                }
+            } else {
+                consecutiveAbsentAccessory = 0
+            }
             if (!stopping && pendingAccessory != null) {
                 scheduleTransportReconnect()
             } else {
@@ -443,9 +480,27 @@ class UsbLinkForegroundService : Service() {
             }
             return
         }
+        consecutiveAbsentAccessory = 0
+    }
+
+    private fun isAccessoryPhysicallyAttached(target: UsbAccessory): Boolean {
+        val list = runCatching { getSystemService(UsbManager::class.java)?.accessoryList }.getOrNull().orEmpty()
+        if (list.isEmpty()) return false
+        return list.any { it.manufacturer == target.manufacturer && it.model == target.model }
     }
 
     override fun onDestroy() {
+        destroyed = true
+        stopping = true
+        resettingLink = false
+        if (activeInstance === this) activeInstance = null
+        // Cancel EVERY delayed Handler callback so a destroyed instance can NEVER wake up and steal USB!
+        handler.removeCallbacksAndMessages(null)
+        transportReconnectRunnable = null
+        forceResetRunnable = null
+        powerLostRunnable = null
+        qdRearmRunnable = null
+        wirelessTimeout = null
         closeWireless(disconnect = true)
         session?.stop()
         session = null
@@ -453,9 +508,7 @@ class UsbLinkForegroundService : Service() {
         dev.caraalink.relay.RelayStateHolder.removeListener(relayListener)
         dev.caraalink.relay.RelayManager.stopHost(this)
         dev.caraalink.relay.AutoPilotWireless.stopDongleAutoPilot(this)
-        detachStopRunnable?.let { handler.removeCallbacks(it) }
         detachStopRunnable = null
-        detachReprobeRunnable?.let { handler.removeCallbacks(it) }
         detachReprobeRunnable = null
         runCatching { unregisterReceiver(detachReceiver) }
         runCatching { unregisterReceiver(dynamicPowerReceiver) }
@@ -479,10 +532,11 @@ class UsbLinkForegroundService : Service() {
     private fun maybeScheduleReconnect(snapshot: ConnectionSnapshot) {
         val previous = lastPhase
         lastPhase = snapshot.phase
+        if (destroyed || resettingLink || activeInstance !== this) return
         // Wireless runs its own reconnect window; see onWirelessSessionEnded.
         if (!shouldStopOnError(previous, snapshot)) return
         // A cable session's end callback reopens or stops; stopping here left its reopen running unprotected.
-        if (session != null) return
+        if (session != null || transportReconnectRunnable != null || forceResetRunnable != null) return
         stopSelfCleanly()
     }
 
@@ -815,9 +869,25 @@ class UsbLinkForegroundService : Service() {
         NativeBridge.isTransportIoFailure(reason)
 
     private fun scheduleTransportReconnect() {
+        if (destroyed || stopping || activeInstance !== this) return
         val accessory = pendingAccessory ?: return
+        // Guarantee at most ONE pending reconnect timer at any time.
+        transportReconnectRunnable?.let { handler.removeCallbacks(it) }
+        transportReconnectRunnable = null
         val qd = accessory.manufacturer == CarSession.QD_MANUFACTURER
         val delayMs = if (qd) {
+            if (!isAccessoryPhysicallyAttached(accessory)) {
+                consecutiveAbsentAccessory++
+                if (NativeBridge.qdAbsentAccessoryShouldStop(consecutiveAbsentAccessory)) {
+                    Log.i(TAG, "scheduleTransportReconnect: QD accessory absent for $consecutiveAbsentAccessory checks -- stopping cleanly")
+                    pendingAccessory = null
+                    stopping = true
+                    stopSelfCleanly()
+                    return
+                }
+            } else {
+                consecutiveAbsentAccessory = 0
+            }
             transportReconnectAttempts++
             NativeBridge.qdReconnectDelayMs(transportReconnectAttempts)
         } else {
@@ -831,11 +901,13 @@ class UsbLinkForegroundService : Service() {
             transportReconnectAttempts = next
             backoff
         }
-        Log.i(TAG, "scheduleTransportReconnect: attempt $transportReconnectAttempts in ${delayMs}ms")
+        Log.i(TAG, "scheduleTransportReconnect: attempt $transportReconnectAttempts in ${delayMs}ms (absent=$consecutiveAbsentAccessory)")
         dev.caraalink.diagnostics.DriveHealthStore.incUsbReconnects()
         val runnable = Runnable {
             transportReconnectRunnable = null
-            if (!stopping) beginSession(accessory)
+            if (!destroyed && !stopping && activeInstance === this && session == null) {
+                beginSession(accessory)
+            }
         }
         transportReconnectRunnable = runnable
         handler.postDelayed(runnable, delayMs)
@@ -855,9 +927,15 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun forceResetCarLink() {
+        if (destroyed || activeInstance !== this) return
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
+        forceResetRunnable?.let { handler.removeCallbacks(it) }
+        forceResetRunnable = null
         transportReconnectAttempts = 0
+        consecutiveAbsentAccessory = 0
+        // Guard MUST be set BEFORE old?.stop() so its synchronous ERROR snapshot never triggers stopSelfCleanly().
+        resettingLink = true
         dev.caraalink.aa.AaSessionProbe.active?.stop()
         val old = session
         session = null
@@ -868,6 +946,7 @@ class UsbLinkForegroundService : Service() {
             getSystemService(UsbManager::class.java)?.accessoryList?.firstOrNull()
         }.getOrNull()?.also { pendingAccessory = it }
         if (acc == null) {
+            resettingLink = false
             ConnectionStateHolder.update {
                 it.copy(phase = ConnectionPhase.DISCONNECTED, link = CarLink.NONE, lastError = null)
             }
@@ -877,16 +956,28 @@ class UsbLinkForegroundService : Service() {
         ConnectionStateHolder.update {
             it.copy(phase = ConnectionPhase.RECONNECTING, lastError = null)
         }
-        handler.postDelayed({
-            if (!stopping && pendingAccessory != null) {
+        val r = Runnable {
+            forceResetRunnable = null
+            resettingLink = false
+            if (!destroyed && !stopping && activeInstance === this && pendingAccessory != null) {
                 beginSession(acc, fresh = true)
             }
-        }, 800L)
+        }
+        forceResetRunnable = r
+        handler.postDelayed(r, 800L)
     }
 
     private fun cleanUp() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
+        forceResetRunnable?.let { handler.removeCallbacks(it) }
+        forceResetRunnable = null
+        resettingLink = false
+        consecutiveAbsentAccessory = 0
+        detachStopRunnable?.let { handler.removeCallbacks(it) }
+        detachStopRunnable = null
+        detachReprobeRunnable?.let { handler.removeCallbacks(it) }
+        detachReprobeRunnable = null
         powerLostRunnable?.let { handler.removeCallbacks(it) }
         powerLostRunnable = null
         qdRearmRunnable?.let { handler.removeCallbacks(it) }
@@ -996,6 +1087,7 @@ class UsbLinkForegroundService : Service() {
 
     companion object {
         private const val TAG = "UsbLinkForegroundService"
+        @Volatile private var activeInstance: UsbLinkForegroundService? = null
         private const val CHANNEL_ID = "usb_link"
         private const val NOTIFICATION_ID = 1
         private const val OPEN_TO_RECONNECT_ID = 4

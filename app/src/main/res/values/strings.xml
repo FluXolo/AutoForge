@@ -511,4 +511,17 @@
     <string name="health_row_reconnects">Recoveries</string>
     <string name="health_row_thermal">Thermal Headroom</string>
     <string name="health_share_btn">Share Report</string>
+
+    <!-- v3.7.0: Self-healing AA welcome screen & BetterAuto Live GPS Road Map -->
+    <string name="car_connecting_aa">Connecting to Android Auto…</string>
+    <string name="car_starting_aa_server">Starting Android Auto server…</string>
+    <string name="car_self_healing_aa">Restarting Android Auto server…</string>
+    <string name="car_restart_aa">Restart Android Auto</string>
+    <string name="ba_map_title">Live Road Map</string>
+    <string name="ba_map_waiting_gps">Acquiring GPS fix…</string>
+    <string name="ba_map_offline_hint">Offline — showing GPS compass &amp; breadcrumb</string>
+    <string name="ba_map_recenter">Center</string>
+    <string name="ba_map_heading_up">Heading Up</string>
+    <string name="ba_map_north_up">North Up</string>
+    <string name="ba_map_attribution">© OSM · CARTO</string>
 </resources>

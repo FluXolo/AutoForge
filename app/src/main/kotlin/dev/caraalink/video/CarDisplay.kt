@@ -54,9 +54,15 @@ class CarDisplay(
     }
 
     fun showStatus(screen: CarScreen) = main.post {
+        if (mode == Mode.STATUS && this.screen == screen && presentation?.isShowing == true) return@post
         this.screen = screen
         mode = Mode.STATUS
         showCurrent()
+    }
+
+    /** Updates the subtle status line on the active Android Auto startup welcome overlay. */
+    fun updateAaStatus(message: String?) = main.post {
+        (presentation as? AaCarPresentation)?.updateStatusText(message)
     }
 
     /**
@@ -73,11 +79,15 @@ class CarDisplay(
         heightMargin: Int = 0,
         onSurface: (Surface?) -> Unit,
         onTouch: (pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit,
+        onRestartAa: () -> Unit = onOpenAa,
+        onOpenBetterAuto: () -> Unit = this.onOpenBetterAuto,
     ) = main.post {
         aaVideoSize = videoWidth to videoHeight
         aaMargin = widthMargin to heightMargin
         aaOnSurface = onSurface
         aaOnTouch = onTouch
+        aaOnRestart = onRestartAa
+        aaOnOpenBetterAuto = onOpenBetterAuto
         mode = Mode.AA
         showCurrent()
     }
@@ -99,6 +109,8 @@ class CarDisplay(
     private var aaMargin: Pair<Int, Int> = 0 to 0
     private var aaOnSurface: ((Surface?) -> Unit)? = null
     private var aaOnTouch: ((pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit)? = null
+    private var aaOnRestart: (() -> Unit)? = null
+    private var aaOnOpenBetterAuto: (() -> Unit)? = null
     private var betterAutoOnSwitchToAa: (() -> Unit)? = null
 
     private fun showCurrent() {
@@ -130,6 +142,8 @@ class CarDisplay(
             context, display, w, h, wm, hm,
             onSurface = { s -> aaOnSurface?.invoke(s) },
             onTouch = { pointers, actionIndex, action -> aaOnTouch?.invoke(pointers, actionIndex, action) },
+            onRestartAa = { (aaOnRestart ?: onOpenAa).invoke() },
+            onOpenBetterAuto = { (aaOnOpenBetterAuto ?: onOpenBetterAuto).invoke() },
         )
     }
 

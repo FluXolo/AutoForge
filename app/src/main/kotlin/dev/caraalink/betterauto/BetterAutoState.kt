@@ -67,6 +67,7 @@ data class TripGpsState(
     val startedAtMs: Long = 0L,
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
+    val trail: List<Pair<Double, Double>> = emptyList(),
 ) {
     val elapsedSec: Long
         get() = if (startedAtMs <= 0L) 0L else ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
@@ -163,6 +164,11 @@ object BetterAutoState {
             if (location.accuracy <= 60f) lastLocation = location
             val cur = _trip.value
             val started = if (cur.startedAtMs == 0L) System.currentTimeMillis() else cur.startedAtMs
+            val nextTrail = if (cur.trail.isEmpty() || deltaM >= 15.0) {
+                (cur.trail + (location.latitude to location.longitude)).takeLast(180)
+            } else {
+                cur.trail
+            }
             _trip.value = cur.copy(
                 hasFix = true,
                 speedKmh = if (speedKmh < 1.2f) 0f else speedKmh,
@@ -173,6 +179,7 @@ object BetterAutoState {
                 startedAtMs = started,
                 latitude = location.latitude,
                 longitude = location.longitude,
+                trail = nextTrail,
             )
         }
 
@@ -211,6 +218,7 @@ object BetterAutoState {
             startedAtMs = System.currentTimeMillis(),
             latitude = cur.latitude,
             longitude = cur.longitude,
+            trail = if (cur.hasFix) listOf(cur.latitude to cur.longitude) else emptyList(),
         )
     }
 
@@ -442,13 +450,36 @@ object BetterAutoState {
     private fun startGpsObserver(app: Context) {
         val fine = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
-        if (!fine) return
+        val coarse = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return
         main.post {
             runCatching {
                 val lm = app.getSystemService(LocationManager::class.java) ?: return@post
                 locationManager = lm
-                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                // Seed initial map center instantly from the freshest last-known fix so the
+                // BetterAuto live map renders roads immediately instead of waiting for a cold fix.
+                if (!_trip.value.hasFix) {
+                    val seeded = lm.getProviders(true)
+                        .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+                        .maxByOrNull { it.time }
+                    if (seeded != null && seeded.latitude.isFinite() && seeded.longitude.isFinite()) {
+                        val cur = _trip.value
+                        _trip.value = cur.copy(
+                            hasFix = true,
+                            latitude = seeded.latitude,
+                            longitude = seeded.longitude,
+                            bearingDeg = if (seeded.hasBearing()) seeded.bearing else cur.bearingDeg,
+                            altitudeM = if (seeded.hasAltitude()) seeded.altitude else cur.altitudeM,
+                            trail = if (cur.trail.isEmpty()) listOf(seeded.latitude to seeded.longitude) else cur.trail,
+                        )
+                    }
+                }
+                if (fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                     lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 1f, gpsListener, Looper.getMainLooper())
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4_000L, 10f, gpsListener, Looper.getMainLooper())
                 }
             }
         }
