@@ -156,7 +156,11 @@ pub fn aa_in_front(nodes: &[UiNode]) -> bool {
 }
 
 fn contains_head_unit_verb(label: &str, verb: &str) -> bool {
-    let lower = label.to_ascii_lowercase();
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
     for i in 0..words.len() {
         if words[i] != verb {
@@ -170,7 +174,26 @@ fn contains_head_unit_verb(label: &str, verb: &str) -> bool {
             return true;
         }
     }
-    false
+    // Multilingual Google Android Auto developer menu labels (Arabic, Italian, Spanish, French, German)
+    if verb == "start" {
+        trimmed.contains("بدء خادم")
+            || trimmed.contains("تشغيل خادم")
+            || lower.contains("avvia server")
+            || lower.contains("iniciar servidor")
+            || lower.contains("démarrer le serveur")
+            || lower.contains("headunit-server starten")
+            || lower.contains("server der headunit starten")
+    } else if verb == "stop" {
+        trimmed.contains("إيقاف خادم")
+            || trimmed.contains("ايقاف خادم")
+            || lower.contains("interrompi server")
+            || lower.contains("detener servidor")
+            || lower.contains("arrêter le serveur")
+            || lower.contains("headunit-server beenden")
+            || lower.contains("headunit-server stoppen")
+    } else {
+        false
+    }
 }
 
 fn matches_overflow_desc(desc: &str) -> bool {
@@ -181,6 +204,10 @@ fn matches_overflow_desc(desc: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     lower.contains("more options")
         || lower == "options"
+        || lower.contains("altre opzioni")
+        || lower.contains("más opciones")
+        || lower.contains("plus d'options")
+        || lower.contains("weitere optionen")
         || trimmed.contains("خيارات")
         || trimmed.contains("المزيد")
 }
@@ -416,5 +443,20 @@ mod tests {
         let d = inspect_head_unit_ui(xml, false);
         assert!(d.aa_in_front);
         assert_eq!("press_back", d.action);
+    }
+
+    #[test]
+    fn detects_arabic_and_localized_start_stop_labels() {
+        let ar_start = r#"
+        <hierarchy>
+            <node text="بدء خادم وحدة الرأس" content-desc="" package="com.google.android.projection.gearhead" clickable="true" bounds="[100,400][800,500]" />
+        </hierarchy>"#;
+        let d1 = inspect_head_unit_ui(ar_start, false);
+        assert!(d1.aa_in_front);
+        assert_eq!("tap_start", d1.action);
+
+        let ar_stop = ar_start.replace("بدء خادم وحدة الرأس", "إيقاف خادم وحدة الرأس");
+        let d2 = inspect_head_unit_ui(&ar_stop, false);
+        assert_eq!("already_running", d2.action);
     }
 }

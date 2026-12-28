@@ -42,9 +42,10 @@ object AaServiceDiscovery {
         val touchHeight: Int = 720,
         val widthMargin: Int = 0,
         val heightMargin: Int = 0,
-        val displayName: String = "AA Bridge",
+        val displayName: String = "AutoForge",
         val driverPosition: Int = DRIVER_POSITION_LEFT,
         val phoneMediaAudio: Boolean = false,
+        val preferPcmAudio: Boolean = false,
     )
 
     fun resolveConfigJson(context: Context, preview: Boolean = false): String {
@@ -79,6 +80,11 @@ object AaServiceDiscovery {
             put("autoCrop", AppSettings.aaAutoCrop(context))
             put("fillModeIsFit", AppSettings.aaFillMode(context) == AppSettings.AaFillMode.FIT)
             put("phoneMediaAudio", AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.PHONE_DIRECT)
+            put(
+                "preferPcmAudio",
+                AppSettings.projectionMode(context) == AppSettings.ProjectionMode.BETTERAUTO_APP &&
+                    AppSettings.aaAudioRoute(context) != AppSettings.AaAudioRoute.PHONE_DIRECT,
+            )
             put("displayWidthPx", metrics.widthPixels)
             put("displayHeightPx", metrics.heightPixels)
             put("displayDensityDpi", metrics.densityDpi)
@@ -96,9 +102,10 @@ object AaServiceDiscovery {
             touchHeight = obj.optInt("touchHeight", 720),
             widthMargin = obj.optInt("widthMargin", 0),
             heightMargin = obj.optInt("heightMargin", 0),
-            displayName = obj.optString("displayName", "AA Bridge"),
+            displayName = obj.optString("displayName", "AutoForge"),
             driverPosition = obj.optInt("driverPosition", DRIVER_POSITION_LEFT),
             phoneMediaAudio = obj.optBoolean("phoneMediaAudio", false),
+            preferPcmAudio = obj.optBoolean("preferPcmAudio", false),
         )
     }
 
@@ -115,6 +122,7 @@ object AaServiceDiscovery {
         put("displayName", config.displayName)
         put("driverPosition", config.driverPosition)
         put("phoneMediaAudio", config.phoneMediaAudio)
+        put("preferPcmAudio", config.preferPcmAudio)
     }.toString()
 
     fun describe(config: Config = Config()): String =

@@ -83,6 +83,7 @@ pub struct ServiceDiscoveryConfig {
     pub display_name: String,
     pub driver_position: i32,
     pub phone_media_audio: bool,
+    pub prefer_pcm_audio: bool,
 }
 
 impl Default for ServiceDiscoveryConfig {
@@ -98,6 +99,7 @@ impl Default for ServiceDiscoveryConfig {
             display_name: "AutoForge".to_string(),
             driver_position: AaServiceDiscovery::DRIVER_POSITION_LEFT,
             phone_media_audio: false,
+            prefer_pcm_audio: false,
         }
     }
 }
@@ -118,6 +120,7 @@ pub struct ResolveConfigInput {
     pub auto_crop: bool,
     pub fill_mode_is_fit: bool,
     pub phone_media_audio: bool,
+    pub prefer_pcm_audio: bool,
     pub display_width_px: i32,
     pub display_height_px: i32,
     pub display_density_dpi: i32,
@@ -239,6 +242,7 @@ impl AaServiceDiscovery {
             display_name: "AutoForge".to_string(),
             driver_position: Self::DRIVER_POSITION_LEFT,
             phone_media_audio: input.phone_media_audio,
+            prefer_pcm_audio: input.prefer_pcm_audio,
         }
     }
 
@@ -305,7 +309,7 @@ impl AaServiceDiscovery {
         let audio_sink = ProtobufWriter::new()
             .int(
                 1,
-                if config.phone_media_audio {
+                if config.phone_media_audio || config.prefer_pcm_audio {
                     Self::CODEC_AUDIO_PCM
                 } else {
                     Self::CODEC_AUDIO_AAC_LC
@@ -443,6 +447,8 @@ impl AaServiceDiscovery {
         };
         let audio = if config.phone_media_audio {
             "phone"
+        } else if config.prefer_pcm_audio {
+            "aa-pcm"
         } else {
             "aa-media"
         };
@@ -532,6 +538,62 @@ mod tests {
                 audio_cfg.iter().find(|f| f.number == 3).unwrap().varint,
             )
         );
+    }
+
+    #[test]
+    fn prefer_pcm_audio_declares_48khz_stereo_pcm_media_sink() {
+        let cfg = ServiceDiscoveryConfig {
+            phone_media_audio: false,
+            prefer_pcm_audio: true,
+            ..Default::default()
+        };
+        let response = parse_fields(&AaServiceDiscovery::build(&cfg)).unwrap();
+        let audio_svc = response
+            .iter()
+            .filter(|f| f.number == 1)
+            .map(|f| parse_fields(f.bytes.as_deref().unwrap()).unwrap())
+            .find(|svc| {
+                svc.iter().any(|f| {
+                    f.number == 1
+                        && f.varint == AaServiceDiscovery::CHANNEL_MEDIA_SINK_MEDIA_AUDIO as u64
+                })
+            })
+            .unwrap();
+        let sink = parse_fields(
+            audio_svc
+                .iter()
+                .find(|f| f.number == 3)
+                .unwrap()
+                .bytes
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let audio_cfg = parse_fields(
+            sink.iter()
+                .find(|f| f.number == 3)
+                .unwrap()
+                .bytes
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            AaServiceDiscovery::CODEC_AUDIO_PCM as u64,
+            sink.iter().find(|f| f.number == 1).unwrap().varint
+        );
+        assert_eq!(
+            AaServiceDiscovery::AUDIO_STREAM_MEDIA as u64,
+            sink.iter().find(|f| f.number == 2).unwrap().varint
+        );
+        assert_eq!(
+            (48_000, 2),
+            (
+                audio_cfg.iter().find(|f| f.number == 1).unwrap().varint,
+                audio_cfg.iter().find(|f| f.number == 3).unwrap().varint,
+            )
+        );
+        assert!(AaServiceDiscovery::describe(&cfg).contains("audio=aa-pcm"));
     }
 
     #[test]

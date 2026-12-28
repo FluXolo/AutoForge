@@ -136,6 +136,7 @@ mod tests {
             auto_crop: false,
             fill_mode_is_fit: true,
             phone_media_audio: false,
+            prefer_pcm_audio: true,
             display_width_px: 1080,
             display_height_px: 2400,
             display_density_dpi: 420,
@@ -143,6 +144,8 @@ mod tests {
         let resolve_json = serde_json::to_string(&resolve_in).unwrap();
         let resolved: ServiceDiscoveryConfigDto =
             serde_json::from_str(&resolve_discovery_json_helper(&resolve_json)).unwrap();
+        assert!(resolved.prefer_pcm_audio);
+        assert!(resolved.description.contains("audio=aa-pcm"));
         assert_eq!(resolved.video_width, 1280);
         assert_eq!(resolved.video_height, 720);
 

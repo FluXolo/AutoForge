@@ -72,6 +72,8 @@ pub struct ResolveConfigInputDto {
     pub fill_mode_is_fit: bool,
     #[serde(default)]
     pub phone_media_audio: bool,
+    #[serde(default)]
+    pub prefer_pcm_audio: bool,
     #[serde(default = "default_display_w")]
     pub display_width_px: i32,
     #[serde(default = "default_display_h")]
@@ -119,6 +121,7 @@ impl From<&ResolveConfigInputDto> for ResolveConfigInput {
             auto_crop: d.auto_crop,
             fill_mode_is_fit: d.fill_mode_is_fit,
             phone_media_audio: d.phone_media_audio,
+            prefer_pcm_audio: d.prefer_pcm_audio,
             display_width_px: d.display_width_px,
             display_height_px: d.display_height_px,
             display_density_dpi: d.display_density_dpi,
@@ -145,11 +148,13 @@ pub struct ServiceDiscoveryConfigDto {
     #[serde(default)]
     pub phone_media_audio: bool,
     #[serde(default)]
+    pub prefer_pcm_audio: bool,
+    #[serde(default)]
     pub description: String,
 }
 
 fn default_display_name() -> String {
-    "rustAAbridge".to_string()
+    "AutoForge".to_string()
 }
 
 pub(crate) fn resolution_from_protocol_value(val: i32) -> AaResolution {
@@ -174,6 +179,7 @@ impl From<&ServiceDiscoveryConfig> for ServiceDiscoveryConfigDto {
             display_name: c.display_name.clone(),
             driver_position: c.driver_position,
             phone_media_audio: c.phone_media_audio,
+            prefer_pcm_audio: c.prefer_pcm_audio,
             description: AaServiceDiscovery::describe(c),
         }
     }
@@ -192,6 +198,7 @@ impl From<&ServiceDiscoveryConfigDto> for ServiceDiscoveryConfig {
             display_name: d.display_name.clone(),
             driver_position: d.driver_position,
             phone_media_audio: d.phone_media_audio,
+            prefer_pcm_audio: d.prefer_pcm_audio,
         }
     }
 }

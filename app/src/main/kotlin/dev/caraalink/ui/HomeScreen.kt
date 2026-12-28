@@ -191,7 +191,12 @@ private fun forceResetCarLink(context: Context) {
 }
 
 @Composable
-fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay: () -> Unit) {
+fun HomeScreen(
+    onOpenSettings: () -> Unit,
+    onOpenNearby: () -> Unit,
+    onOpenRelay: () -> Unit,
+    onOpenBetterAuto: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var manualServerOverride by remember { mutableStateOf<Boolean?>(null) }
@@ -200,15 +205,17 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
     LaunchedEffect(polledServerRunning) {
         if (manualServerOverride == polledServerRunning) manualServerOverride = null
     }
+    var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
+    var projectionMode by remember { mutableStateOf(AppSettings.projectionMode(context)) }
     val connection = rememberConnection()
     val carConnected = connection.phase.isCarConnected()
     val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
-    val state = homeState(serverRunning, carConnected, connection.wireless)
+    val effectiveServerRunning = serverRunning || projectionMode == AppSettings.ProjectionMode.BETTERAUTO_COCKPIT
+    val state = homeState(effectiveServerRunning, carConnected, connection.wireless)
     val searchName = carToRetry(connection, AppSettings.wirelessCar(context))?.name
     val carName = connection.carName ?: searchName ?: stringResource(R.string.state_connected)
     val alert = state == HomeState.NEEDS_TAP || state == HomeState.NOT_FOUND || state == HomeState.WIFI_OFF
 
-    var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
     var relayState by remember { mutableStateOf(dev.caraalink.relay.RelayStateHolder.state) }
     var shizukuTick by remember { mutableIntStateOf(0) }
     var serverBusy by remember { mutableStateOf(false) }
@@ -222,6 +229,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
             if (ev == Lifecycle.Event.ON_RESUME) {
                 shizukuTick++
                 deviceRole = AppSettings.deviceRole(context)
+                projectionMode = AppSettings.projectionMode(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
             }
@@ -267,57 +275,65 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
     ) {
         DashTopBar(onOpenSettings)
 
-        // 1-Tap Head Unit Server Control Card (single press Start/Stop via Shizuku)
+        // 1-Tap Head Unit Server / BetterAuto Cockpit Card
         if (deviceRole != AppSettings.DeviceRole.CAR_DONGLE) {
-            HeadUnitServerCard(
-                running = serverRunning,
-                busy = serverBusy,
-                shizukuReady = shizukuReadyNow,
-                shizukuStatus = shizukuStatus,
-                onToggle = {
-                    if (serverBusy) return@HeadUnitServerCard
-                    if (!HeadUnitAutoStart.isShizukuReady()) {
-                        if (HeadUnitAutoStart.requestPermission()) {
-                            shizukuTick++
-                        } else {
-                            AndroidAutoServer.openSettings(context)
-                        }
-                        return@HeadUnitServerCard
-                    }
-                    serverBusy = true
-                    scope.launch {
-                        val res = withContext(Dispatchers.IO) {
-                            if (serverRunning) {
-                                HeadUnitAutoStart.stopManual(context)
+            if (projectionMode == AppSettings.ProjectionMode.BETTERAUTO_COCKPIT) {
+                BetterAutoActiveCard(
+                    onPreview = {
+                        context.startActivity(Intent(context, dev.caraalink.betterauto.BetterAutoPreviewActivity::class.java))
+                    },
+                    onConfigure = onOpenBetterAuto,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            } else {
+                HeadUnitServerCard(
+                    running = serverRunning,
+                    busy = serverBusy,
+                    shizukuReady = shizukuReadyNow,
+                    shizukuStatus = shizukuStatus,
+                    onToggle = {
+                        if (serverBusy) return@HeadUnitServerCard
+                        if (!HeadUnitAutoStart.isShizukuReady()) {
+                            if (HeadUnitAutoStart.requestPermission()) {
+                                shizukuTick++
                             } else {
-                                HeadUnitAutoStart.startManual(context)
+                                AndroidAutoServer.openSettings(context)
                             }
+                            return@HeadUnitServerCard
                         }
-                        manualServerOverride = res.running
-                        serverBusy = false
-                        shizukuTick++
-                        if (!res.ok) {
+                        serverBusy = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                if (serverRunning) {
+                                    HeadUnitAutoStart.stopManual(context)
+                                } else {
+                                    HeadUnitAutoStart.startManual(context)
+                                }
+                            }
+                            manualServerOverride = res.running
+                            serverBusy = false
+                            shizukuTick++
                             Toast.makeText(context, res.detail, Toast.LENGTH_SHORT).show()
                         }
-                    }
-                },
-                onCardClick = {
-                    when (shizukuStatus) {
-                        HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
-                            HeadUnitAutoStart.requestPermission()
-                            shizukuTick++
+                    },
+                    onCardClick = {
+                        when (shizukuStatus) {
+                            HeadUnitAutoStart.Status.NEEDS_PERMISSION -> {
+                                HeadUnitAutoStart.requestPermission()
+                                shizukuTick++
+                            }
+                            HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING,
+                            HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> {
+                                context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
+                                    context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                } ?: onOpenSettings()
+                            }
+                            else -> onOpenSettings()
                         }
-                        HeadUnitAutoStart.Status.SHIZUKU_NOT_RUNNING,
-                        HeadUnitAutoStart.Status.SHIZUKU_TOO_OLD -> {
-                            context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let {
-                                context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            } ?: onOpenSettings()
-                        }
-                        else -> onOpenSettings()
-                    }
-                },
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
+                    },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
         }
 
         AnimatedVisibility(visible = !ignoringBattery) {
@@ -444,7 +460,7 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
 
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(36.dp, Alignment.CenterHorizontally)) {
-                Telltale(painterResource(R.drawable.ic_server), stringResource(R.string.tile_server), if (serverRunning) Lamp.ON else Lamp.ALERT)
+                Telltale(painterResource(R.drawable.ic_server), stringResource(R.string.tile_server), if (effectiveServerRunning) Lamp.ON else Lamp.ALERT)
                 val cable = carConnected && connection.link == CarLink.CABLE
                 Telltale(
                     painterResource(if (cable) R.drawable.ic_usb else R.drawable.ic_wifi),
@@ -477,6 +493,50 @@ fun HomeScreen(onOpenSettings: () -> Unit, onOpenNearby: () -> Unit, onOpenRelay
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun BetterAutoActiveCard(
+    onPreview: () -> Unit,
+    onConfigure: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Dash.Tile)
+            .border(1.dp, Dash.Emerald.copy(alpha = 0.45f), shape)
+            .clickable(onClick = onConfigure)
+            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(Dash.Emerald))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.ba_mode_cockpit_title),
+                color = Dash.Text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(stringResource(R.string.ba_home_card_ready), color = Dash.Muted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        val pillShape = RoundedCornerShape(12.dp)
+        Box(
+            Modifier
+                .clip(pillShape)
+                .background(Dash.Emerald.copy(alpha = 0.18f))
+                .border(1.dp, Dash.Emerald.copy(alpha = 0.55f), pillShape)
+                .clickable(onClick = onPreview)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(stringResource(R.string.ba_preview_btn), color = Dash.Emerald, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+        }
     }
 }
 

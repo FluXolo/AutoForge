@@ -197,7 +197,11 @@ class AaSessionProbe(
                 }
 
                 override fun onAudioFrame(frame: ByteArray) {
-                    audioPlayer?.feed(frame)
+                    val player = audioPlayer ?: AaAudioPlayer(context, 48_000, 2, config.preview).also {
+                        it.startPcmIfNeeded()
+                        audioPlayer = it
+                    }
+                    player.feed(frame)
                 }
 
                 override fun onAudioStop() {

@@ -100,6 +100,7 @@ fun SettingsScreen(
     onAbout: () -> Unit,
     onOpenRelay: () -> Unit,
     onOpenAdvanced: () -> Unit,
+    onOpenBetterAuto: () -> Unit,
 ) {
     val context = LocalContext.current
     var autoSearchWireless by remember { mutableStateOf(AppSettings.autoSearchWireless(context)) }
@@ -107,7 +108,9 @@ fun SettingsScreen(
     var btName by remember { mutableStateOf(AppSettings.btAutoConnectName(context)) }
     var btPrewarm by remember { mutableStateOf(AppSettings.btPrewarmAa(context)) }
     var shizukuEnabled by remember { mutableStateOf(AppSettings.shizukuAutoStart(context)) }
+    var shizukuSilentOnly by remember { mutableStateOf(AppSettings.shizukuSilentOnly(context)) }
     var shizukuDelaySec by remember { mutableIntStateOf(AppSettings.shizukuStopDelaySec(context)) }
+    var projectionMode by remember { mutableStateOf(AppSettings.projectionMode(context)) }
     var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
     var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
     var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
@@ -152,7 +155,9 @@ fun SettingsScreen(
                 deviceRole = AppSettings.deviceRole(context)
                 autoSearchWireless = AppSettings.autoSearchWireless(context)
                 btPrewarm = AppSettings.btPrewarmAa(context)
+                shizukuSilentOnly = AppSettings.shizukuSilentOnly(context)
                 shizukuDelaySec = AppSettings.shizukuStopDelaySec(context)
+                projectionMode = AppSettings.projectionMode(context)
                 btAuto = AppSettings.btAutoConnectEnabled(context)
                 btName = AppSettings.btAutoConnectName(context)
                 val pm = context.getSystemService(PowerManager::class.java)
@@ -195,6 +200,11 @@ fun SettingsScreen(
         300 -> stringResource(R.string.shizuku_delay_5m)
         -1 -> stringResource(R.string.shizuku_delay_never)
         else -> stringResource(R.string.shizuku_delay_3m)
+    }
+    val projectionModeLabel = when (projectionMode) {
+        AppSettings.ProjectionMode.ANDROID_AUTO -> stringResource(R.string.ba_mode_aa_title)
+        AppSettings.ProjectionMode.BETTERAUTO_COCKPIT -> stringResource(R.string.ba_mode_cockpit_title)
+        AppSettings.ProjectionMode.BETTERAUTO_APP -> stringResource(R.string.ba_mode_app_title)
     }
 
     SubScreen(stringResource(R.string.settings), onBack) {
@@ -247,6 +257,12 @@ fun SettingsScreen(
         // 2. Android Auto & Driving
         SettingsSectionHeader(stringResource(R.string.settings_cat_aa))
         DashGroup {
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_car),
+                label = stringResource(R.string.ba_settings_row_title),
+                supporting = projectionModeLabel,
+                onClick = onOpenBetterAuto,
+            )
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_server),
                 label = stringResource(R.string.settings_shizuku_title),
@@ -272,6 +288,21 @@ fun SettingsScreen(
                 },
             )
             if (shizukuEnabled) {
+                SettingsSwitchRow(
+                    icon = painterResource(R.drawable.ic_server),
+                    label = stringResource(R.string.settings_shizuku_silent_only_title),
+                    supporting = stringResource(R.string.settings_shizuku_silent_only_summary),
+                    checked = shizukuSilentOnly,
+                    onCheckedChange = { on ->
+                        AppSettings.setShizukuSilentOnly(context, on)
+                        shizukuSilentOnly = on
+                    },
+                    onRowClick = {
+                        val next = !shizukuSilentOnly
+                        AppSettings.setShizukuSilentOnly(context, next)
+                        shizukuSilentOnly = next
+                    },
+                )
                 SettingsSwitchRow(
                     icon = painterResource(R.drawable.ic_server),
                     label = stringResource(R.string.settings_bt_prewarm_title),

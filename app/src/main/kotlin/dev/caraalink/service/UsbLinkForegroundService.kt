@@ -399,7 +399,7 @@ class UsbLinkForegroundService : Service() {
         }
     }
 
-    private fun beginSession(accessory: UsbAccessory, fresh: Boolean = false) {
+    private fun beginSession(accessory: UsbAccessory, @Suppress("UNUSED_PARAMETER") fresh: Boolean = false) {
         // Stop a wireless session while link is still WIRELESS, so its ERROR can't stop the service.
         // It keeps Android Auto running, and the cable session attaches to it (openAndroidAuto).
         if (ConnectionStateHolder.snapshot.link == CarLink.WIRELESS) {
@@ -640,7 +640,7 @@ class UsbLinkForegroundService : Service() {
         handler.postDelayed(r, 2_000L)
     }
 
-    private fun startWirelessSession(fresh: Boolean = false) {
+    private fun startWirelessSession(@Suppress("UNUSED_PARAMETER") fresh: Boolean = false) {
         session?.stop()
         session = null
         lateinit var s: CarSession

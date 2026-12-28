@@ -22,8 +22,9 @@ import android.view.WindowManager
 class CarDisplay(
     private val context: Context,
     private val onOpenAa: () -> Unit,
+    private val onOpenBetterAuto: () -> Unit = {},
 ) {
-    enum class Mode { STATUS, AA }
+    enum class Mode { STATUS, AA, BETTERAUTO }
 
     private val main = Handler(Looper.getMainLooper())
     private val logger = DiagnosticLogger(context, "car-display")
@@ -81,20 +82,39 @@ class CarDisplay(
         showCurrent()
     }
 
+    fun showBetterAuto(onSwitchToAa: () -> Unit) = main.post {
+        betterAutoOnSwitchToAa = onSwitchToAa
+        mode = Mode.BETTERAUTO
+        showCurrent()
+    }
+
+    /** Forwards steering-wheel hardware keys to the active BetterAuto Cockpit presentation. */
+    fun dispatchKey(androidKeyCode: Int): Boolean {
+        val ba = presentation as? dev.caraalink.betterauto.BetterAutoPresentation ?: return false
+        main.post { ba.handleCarKey(androidKeyCode) }
+        return true
+    }
+
     private var aaVideoSize: Pair<Int, Int>? = null
     private var aaMargin: Pair<Int, Int> = 0 to 0
     private var aaOnSurface: ((Surface?) -> Unit)? = null
     private var aaOnTouch: ((pointers: List<Triple<Int, Int, Int>>, actionIndex: Int, action: Int) -> Unit)? = null
+    private var betterAutoOnSwitchToAa: (() -> Unit)? = null
 
     private fun showCurrent() {
         val display = carDisplay?.display ?: return
         presentation?.dismiss()
         presentation = try {
             when {
+                mode == Mode.BETTERAUTO -> dev.caraalink.betterauto.BetterAutoPresentation(
+                    context,
+                    display,
+                    onSwitchToAndroidAuto = { betterAutoOnSwitchToAa?.invoke() ?: onOpenAa() },
+                )
                 mode == Mode.AA && aaVideoSize != null -> aaPresentation(display)
                 else -> {
                     mode = Mode.STATUS
-                    CarStatusPresentation(context, display, screen, onOpenAa)
+                    CarStatusPresentation(context, display, screen, onOpenAa, onOpenBetterAuto)
                 }
             }.also { it.show() }
         } catch (e: WindowManager.InvalidDisplayException) {

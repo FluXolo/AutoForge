@@ -37,7 +37,11 @@ class CarSession(
     private val logger = DiagnosticLogger(context, "car-session")
     private var encoder: CarVideoEncoder? = null
     private val features = CarFeatures(context)
-    private val display = CarDisplay(context, onOpenAa = { openAndroidAuto() })
+    private val display = CarDisplay(
+        context,
+        onOpenAa = { openAndroidAuto(forceAndroidAuto = true) },
+        onOpenBetterAuto = { openBetterAutoCockpit() },
+    )
 
     @Volatile
     private var nativeHandle: Long = 0L
@@ -141,9 +145,12 @@ class CarSession(
                     encoder?.release()
                     encoder = null
                     // True Hardware Dongle Mode (Zero-Recode Direct H.264 Passthrough):
-                    // Never instantiate MediaCodec encoder or VirtualDisplay on the Spare Phone!
-                    // Raw H.264 NAL units from Main Phone flow straight to car USB in <1ms.
-                    if (AppSettings.effectiveVideoPassthrough(context)) {
+                    // Never instantiate MediaCodec encoder or VirtualDisplay on the Spare Phone
+                    // (except when Built-in BetterAuto Cockpit is explicitly selected locally).
+                    val useBuiltInCockpit =
+                        AppSettings.projectionMode(context) == AppSettings.ProjectionMode.BETTERAUTO_COCKPIT &&
+                            AppSettings.deviceRole(context) != AppSettings.DeviceRole.CAR_DONGLE
+                    if (!useBuiltInCockpit && AppSettings.effectiveVideoPassthrough(context)) {
                         directPassthroughActive = true
                         NativeBridge.carSessionMarkEncoderReady(handle, true)
                         logger.log("Zero-Recode Dongle Mode: skipped local MediaCodec encoder (${width}x$height @ ${fps}fps)")
@@ -224,7 +231,11 @@ class CarSession(
                 }
 
                 override fun onCarKey(androidKeyCode: Int) {
-                    AaSessionProbe.active?.sendKey(androidKeyCode)
+                    if (display.mode == CarDisplay.Mode.BETTERAUTO) {
+                        display.dispatchKey(androidKeyCode)
+                    } else {
+                        AaSessionProbe.active?.sendKey(androidKeyCode)
+                    }
                 }
 
                 override fun onCloseAa() {
@@ -380,8 +391,33 @@ class CarSession(
         }
     }
 
-    private fun openAndroidAuto() {
+    private fun openBetterAutoCockpit() {
         if (released) return
+        logger.log("Opening Built-in BetterAuto Cockpit directly on car display (zero AA server needed)")
+        pollThread?.interrupt()
+        pollThread = null
+        aaWatchdog.removeCallbacksAndMessages(null)
+        AaSessionProbe.active?.stop()
+        AndroidAutoServer.cancelNeedsTap(context)
+        openingAa = false
+        display.showBetterAuto(
+            onSwitchToAa = {
+                logger.log("Driver requested live switch from BetterAuto Cockpit -> Android Auto")
+                openAndroidAuto(forceAndroidAuto = true)
+            },
+        )
+    }
+
+    private fun openAndroidAuto(forceAndroidAuto: Boolean = false) {
+        if (released) return
+        val projMode = AppSettings.projectionMode(context)
+        if (!forceAndroidAuto &&
+            projMode == AppSettings.ProjectionMode.BETTERAUTO_COCKPIT &&
+            AppSettings.deviceRole(context) != AppSettings.DeviceRole.CAR_DONGLE
+        ) {
+            openBetterAutoCockpit()
+            return
+        }
         if (AaSessionProbe.active != null) {
             showAaSurface()
             return
@@ -398,11 +434,16 @@ class CarSession(
             openAndroidAutoViaRelay()
             return
         }
-        logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting")
+        val companionMode = !forceAndroidAuto && projMode == AppSettings.ProjectionMode.BETTERAUTO_APP
+        logger.log("openAndroidAuto: checking 127.0.0.1:5277 before starting (companionBetterAuto=$companionMode)")
         Thread({
             var startedViaShizuku = false
             if (!AndroidAutoServer.isRunning()) {
-                startedViaShizuku = dev.caraalink.aa.HeadUnitAutoStart.start(context)
+                startedViaShizuku = if (companionMode) {
+                    dev.caraalink.aa.HeadUnitAutoStart.startBetterAutoCompanion(context)
+                } else {
+                    dev.caraalink.aa.HeadUnitAutoStart.start(context)
+                }
                 if (!startedViaShizuku && !AndroidAutoServer.isRunning()) {
                     logger.log("openAndroidAuto: server not listening -- waiting for driver or unlock")
                     openingAa = false

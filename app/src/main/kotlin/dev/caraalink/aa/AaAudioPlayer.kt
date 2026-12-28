@@ -39,36 +39,12 @@ class AaAudioPlayer(
     private var codec: MediaCodec? = null
     private var track: AudioTrack? = null
     private var trackStarted = false
+    private var pcmMode = false
     private val bufferInfo = MediaCodec.BufferInfo()
     private var lastCsd0: ByteArray? = null
     private val logger = dev.caraalink.diagnostics.DiagnosticLogger(context, "aa-audio")
 
-    /**
-     * No-ops if [csd0] matches what's already configured and a decoder is
-     * already running. AA can resend codec config defensively (e.g. a short
-     * voice-prompt stream starting while music is already playing) even
-     * when nothing actually changed; tearing down and recreating the
-     * decoder/track every time that happens was killing whatever was
-     * already mid-playback and never resuming it.
-     */
-    @Synchronized
-    fun setCodecConfig(csd0: ByteArray) {
-        if (codec != null && track != null && csd0.contentEquals(lastCsd0)) return
-        lastCsd0 = csd0
-        stop()
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
-            setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
-        }
-        val c = runCatching {
-            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-                configure(format, null, null, 0)
-                start()
-            }
-        }.onFailure {
-            Log.w(TAG, "decoder init failed", it)
-            logger.log("AAC decoder init failed: $it")
-        }.getOrNull() ?: return
-
+    private fun buildAudioTrack(): AudioTrack {
         val channelMask = if (channelCount >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
         val t = AudioTrack.Builder()
@@ -88,23 +64,7 @@ class AaAudioPlayer(
             .setBufferSizeInBytes(minBuf.coerceAtLeast(4096) * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        // CarbitLink's own wire protocol doesn't carry audio to the car at
-        // all (its Packet framing for audio is still unconfirmed -- see
-        // claude/roadmap.md item 6 -- so nothing here invents bytes for it).
-        // The practical way AA audio actually reaches the car's speakers
-        // today is the car's own Bluetooth, which almost every head unit
-        // already has paired for calls/music. Explicitly steering output to
-        // a connected A2DP device (instead of hoping default routing picks
-        // it over the earpiece/speaker) is what "Mic / speaker for Android
-        // Auto" = BT preferred now also controls for playback, not just mic.
         if (preview) {
-            // Car Preview is always played on THIS phone, regardless of the
-            // real car's "Mic / speaker for Android Auto" setting -- that
-            // setting is about the real car's Bluetooth, meaningless here,
-            // and respecting it in preview was a confirmed real regression:
-            // whatever the owner last had it set to for real-car testing
-            // silently carried over and routed preview audio wrong too.
-            // Always force the phone's own speaker in preview instead.
             val am = context.getSystemService(AudioManager::class.java)
             val speaker = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
@@ -115,17 +75,6 @@ class AaAudioPlayer(
                 logger.log("AA audio (preview) -> default routing (no built-in speaker device found)")
             }
         } else {
-            // Unconstrained ("default") routing is the risky case: this app
-            // always has an active USB accessory connection to the dongle
-            // for the whole session, and PCM has repeatedly shown up as
-            // genuinely written to AudioTrack (real frames-delivered counts)
-            // while still reported inaudible -- consistent with audio
-            // silently going out over that USB connection instead of
-            // anywhere audible. Always pick an explicit device: A2DP if
-            // BT-preferred and actually connected, else the phone's own
-            // speaker as a safe, always-audible fallback (confirmed live:
-            // "BT-preferred but no A2DP device" was hitting unconstrained
-            // routing and going silent, even with the car paired over BT).
             val am = context.getSystemService(AudioManager::class.java)
             val devices = am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val a2dp = if (AppSettings.aaAudioRoute(context) == AppSettings.AaAudioRoute.BT_PREFERRED) {
@@ -147,33 +96,63 @@ class AaAudioPlayer(
                 }
             }
         }
-        // PCM has repeatedly shown up as genuinely written to AudioTrack
-        // (confirmed via its own "frames delivered" log on stop()) while
-        // still being reported inaudible -- logging the actual media stream
-        // volume here rules in/out "phone was just muted/turned down" as the
-        // cause on the next test, instead of guessing again.
         runCatching {
             val am = context.getSystemService(AudioManager::class.java)
             val vol = am?.getStreamVolume(AudioManager.STREAM_MUSIC)
             val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             logger.log("AA audio: STREAM_MUSIC volume = $vol/$max")
         }
-        // NOT t.play() here -- see feed(). Starting it now, before any real
-        // PCM exists to write, was confirmed from a real exported log: the
-        // track sat started-but-empty and the system kept cycling it
-        // (logcat spammed "disabled due to previous underrun, restarting"
-        // every ~600ms for the whole session) whenever AA's audio channel
-        // negotiated but never actually sent a data frame (e.g. nothing
-        // was playing on the phone at the time) -- a continuous, pointless
-        // restart loop on its own audio thread, not just silence.
+        return t
+    }
 
+    /** Initializes direct lossless PCM playback (used when BetterAuto streams uncompressed 48 kHz PCM). */
+    @Synchronized
+    fun startPcmIfNeeded() {
+        if (pcmMode && track != null) return
+        stop()
+        pcmMode = true
+        track = buildAudioTrack()
+        trackStarted = false
+        logger.log("AA audio: direct PCM mode (${sampleRate}Hz ${channelCount}ch)")
+    }
+
+    @Synchronized
+    fun setCodecConfig(csd0: ByteArray) {
+        if (!pcmMode && codec != null && track != null && csd0.contentEquals(lastCsd0)) return
+        lastCsd0 = csd0
+        stop()
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
+            setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+        }
+        val c = runCatching {
+            MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(format, null, null, 0)
+                start()
+            }
+        }.onFailure {
+            Log.w(TAG, "decoder init failed", it)
+            logger.log("AAC decoder init failed: $it")
+        }.getOrNull() ?: return
+
+        pcmMode = false
         codec = c
-        track = t
+        track = buildAudioTrack()
         trackStarted = false
     }
 
     @Synchronized
-    fun feed(aacFrame: ByteArray) {
+    fun feed(frame: ByteArray) {
+        if (pcmMode || codec == null) {
+            if (track == null) startPcmIfNeeded()
+            val t = track ?: return
+            if (frame.isEmpty()) return
+            if (!trackStarted) {
+                t.play()
+                trackStarted = true
+            }
+            t.write(frame, 0, frame.size)
+            return
+        }
         val c = codec ?: return
         val t = track ?: return
         try {
@@ -181,8 +160,8 @@ class AaAudioPlayer(
             if (inIndex >= 0) {
                 val buffer = c.getInputBuffer(inIndex) ?: return
                 buffer.clear()
-                buffer.put(aacFrame)
-                c.queueInputBuffer(inIndex, 0, aacFrame.size, 0, 0)
+                buffer.put(frame)
+                c.queueInputBuffer(inIndex, 0, frame.size, 0, 0)
             }
             var outIndex = c.dequeueOutputBuffer(bufferInfo, 0)
             while (outIndex >= 0) {
@@ -190,9 +169,6 @@ class AaAudioPlayer(
                 if (out != null && bufferInfo.size > 0) {
                     val pcm = ByteArray(bufferInfo.size)
                     out.get(pcm)
-                    // Lazy start: the first real PCM is the signal there's
-                    // actually something to play. Starting at setCodecConfig()
-                    // time instead left the track spinning empty -- see there.
                     if (!trackStarted) {
                         t.play()
                         trackStarted = true
@@ -209,6 +185,8 @@ class AaAudioPlayer(
 
     @Synchronized
     fun stop() {
+        pcmMode = false
+        trackStarted = false
         codec?.let { runCatching { it.stop() }; runCatching { it.release() } }
         codec = null
         track?.let { runCatching { it.stop() }; runCatching { it.release() } }

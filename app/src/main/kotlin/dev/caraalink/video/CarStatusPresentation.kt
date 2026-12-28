@@ -27,6 +27,7 @@ class CarStatusPresentation(
     display: Display,
     private val screen: CarScreen,
     private val onOpenAa: () -> Unit,
+    private val onOpenBetterAuto: (() -> Unit)? = null,
 ) : Presentation(context, display) {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,16 +61,27 @@ class CarStatusPresentation(
             CarScreen.WAITING -> {
                 column.addView(text(R.string.car_waiting_body, 18f, MUTED))
                 column.addView(menuHint(R.string.menu_start_server))
+                onOpenBetterAuto?.let { cb ->
+                    column.addView(secondaryButton(R.string.car_open_betterauto, cb), spaced(top = dp(24)))
+                }
             }
             CarScreen.NOT_RESPONDING -> {
                 column.addView(text(R.string.car_not_responding_body, 18f, MUTED))
                 column.addView(menuHint(R.string.menu_stop_server, R.string.menu_start_server))
+                onOpenBetterAuto?.let { cb ->
+                    column.addView(secondaryButton(R.string.car_open_betterauto, cb), spaced(top = dp(24)))
+                }
             }
             CarScreen.STARTING -> column.addView(
                 ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(ACCENT) },
                 spaced(dp(48), dp(48)),
             )
-            CarScreen.CLOSED -> column.addView(openButton(), spaced())
+            CarScreen.CLOSED -> {
+                column.addView(openButton(), spaced())
+                onOpenBetterAuto?.let { cb ->
+                    column.addView(secondaryButton(R.string.car_open_betterauto, cb), spaced(top = dp(14)))
+                }
+            }
         }
         setContentView(FrameLayout(context).apply {
             setBackgroundColor(BACKGROUND)
@@ -132,6 +144,21 @@ class CarStatusPresentation(
         background = GradientDrawable().apply { setColor(BRAND); cornerRadius = dp(40).toFloat() }
         isClickable = true
         setOnClickListener { onOpenAa() }
+    }
+
+    private fun secondaryButton(label: Int, onClick: () -> Unit) = TextView(context).apply {
+        setText(label)
+        textSize = 18f
+        setTextColor(TEXT)
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(30), dp(14), dp(30), dp(14))
+        background = GradientDrawable().apply {
+            setColor(SURFACE)
+            setStroke(dp(2), ACCENT)
+            cornerRadius = dp(32).toFloat()
+        }
+        isClickable = true
+        setOnClickListener { onClick() }
     }
 
     private fun spaced(width: Int = ViewGroup.LayoutParams.WRAP_CONTENT, height: Int = ViewGroup.LayoutParams.WRAP_CONTENT, top: Int = dp(16)) =

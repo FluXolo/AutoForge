@@ -1,33 +1,20 @@
-# AutoForge v3.4.0 — Marathon Stability & Zero-Friction Edition
+## AutoForge v3.5.0 — Silent Background Shizuku & Optional BetterAuto Edition
 
-Built in Rust by **Fluxolo** ([`FluXolo/AutoForge`](https://github.com/FluXolo/AutoForge)). Upgrades seamlessly in place over `v3.3.0` / `v3.2.0` / `v3.1.0` without uninstalling.
+Made by **Fluxolo** · [`FluXolo/AutoForge`](https://github.com/FluXolo/AutoForge) · Upgrades cleanly in place over `v3.4.0` and earlier (`io.github.fluxolo.rustaabridge`).
 
-## What's Fixed & Upgraded in v3.4.0
+### 1. Truly Silent Background Shizuku Start & Stop (Zero Screen Popups!)
+- **Fixed `am` Commands:** Removed the invalid `-W` flag from `am start-foreground-service`, added `--user <currentUserId>` for Samsung Dual Messenger / multi-user compatibility, and streamlined stop to execute `am force-stop --user <u0> com.google.android.projection.gearhead` directly in ~120 ms whenever `am stop-service` is blocked on unrooted `uid=2000`.
+- **Brand-New Invisible Off-Screen Virtual Display Engine (`HeadUnitShellWorker`):** On unrooted phones (where Android blocks `uid=2000` from calling `exported="false"` services directly), AutoForge now runs a single shell-free `/system/bin/app_process` Shizuku worker that creates an **invisible off-screen virtual display** (`VirtualDeviceManager` with `LOCK_STATE_ALWAYS_UNLOCKED` on Android 14–17, or a trusted off-screen `DisplayManager` display on Android 10–13), starts Android Auto Settings strictly there, clicks *Start head unit server* via in-process `UiAutomation`, and tears down the virtual display — **never opening Android Auto on your phone screen, never interrupting WhatsApp, and working even while your phone is locked in your pocket**.
+- **Silent-Only Mode (ON by default):** New Settings toggle guarantees AutoForge never falls back to visible screen tapping unless you explicitly opt in.
+- **Expanded Multilingual UI Recognition:** Added Arabic, Italian, Spanish, French, and German Head Unit Server menu label detection in Rust `bridge-core`.
 
-### 1. Fixed the ~1-Hour Sudden Cutoff (Marathon Drive Stability)
-- **Eliminated the `requestKeyFrame()` IDR storm (`car_session.rs`, `qd.rs`, `CarVideoEncoder.kt`):** Added a strict `1.5s` cooldown across Rust and Kotlin so a momentary USB hiccup can never fire 60+ consecutive `CCodec` sync-frame requests that flood and lock up car head-unit decoders.
-- **Constant Bitrate (CBR) + Exact Car-Matched Bitrate (`CarVideoEncoder.kt`, `car_session.rs`):** Prefers `BITRATE_MODE_CBR` (with automatic VBR fallback) at 100% of the car's requested bitrate (e.g., `3.8 Mbps` on Geely Emgrand instead of 9.4 Mbps / 157 KB VBR spikes), plus automatic codec recovery if a hardware encoder error occurs mid-drive.
-- **Control-Frame Priority Queue (`qd.rs`):** `HEARTBEAT`, `WHITELIST_ON`, `BT_RESULT`, and `VIDEO_CTRL` now jump ahead of queued video frames so car heartbeats are never starved during complex map bursts; raised video queue headroom from `4` → `8` items and cable push-lag threshold from `80 ms` → `250 ms`.
-- **Self-Healing USB Recovery (`UsbLinkForegroundService.kt`, `link_policy.rs`):** Cut first QDLink reconnect backoff from `6s` → `1.5s`, and added active `1.5s` USB accessory re-probe during the 30-second detach grace window so head-unit USB resets recover automatically even when the phone screen is locked.
+### 2. Optional BetterAuto Integration (Inspired by [`simoneluconi/BetterAuto`](https://github.com/simoneluconi/BetterAuto), GPL-3.0)
+Choose your preferred car interface anytime in **Settings › Car Interface / BetterAuto (Optional)** (Google Android Auto remains the default):
+- **Built-in BetterAuto Cockpit:** A calm, road-safe, 60 FPS car dashboard rendered directly inside AutoForge — **no Google Android Auto Head Unit Server or Shizuku needed**, starts in `< 100 ms` even with the phone locked! Includes a customizable Home dashboard (Clock, Live GPS Speed & Compass, Now Playing Music, Latest Messages), full-screen Music player, Live Trip & Navigation HUD, Quick-Dial Phone + Keypad, RAM-only Notifications with Privacy/Quiet modes & 1-tap Quick Replies, Bridge/Phone Vitals, Day/Night auto-theming, on-phone **Interactive Preview**, steering-wheel media key support, and an instant **"Android Auto"** live hot-switch button right on the car screen.
+- **External BetterAuto Companion Bridge:** Connects directly to the standalone [`simoneluconi/BetterAuto`](https://github.com/simoneluconi/BetterAuto) APK on ANY QDriveLink / CarbitLink car (AutoForge's Rust AAP receiver accepts BetterAuto's self-signed TLS certificate automatically!), adds **lossless 48 kHz stereo PCM audio** support in Rust + `AaAudioPlayer`, and includes a 1-tap Shizuku switcher (`pm enable` / `pm disable-user`) between Google Android Auto and BetterAuto.
 
-### 2. Zero-Friction Seamless Driving & Faster Shizuku
-- **Zero-Flash Invisible USB Launch (`UsbAttachTrampolineActivity`):** Plugging into your car no longer flashes `MainActivity` over your current app or covers Android Auto Settings during Shizuku tap-start.
-- **3× Faster & Smarter Shizuku Tap-Start (`HeadUnitAutoStart.kt`, `head_unit_ui.rs`):**
-  - Uses `uiautomator dump --compressed`, fixes cold `binder haven't been received` retries, and automatically backs out of stuck AA sub-screens (`Developer settings`, `Application Mode`, `Audio Codec`).
-  - **Non-intrusive Bluetooth pre-warm:** Defers foreground UI tapping if you are actively using another app (like WhatsApp) and starts right when you plug in USB.
-  - **3-minute default keep-warm delay:** Keeps Android Auto's Head Unit Server ready across brief stops/replugs while still auto-stopping after you park and walk away.
-
-### 3. Unified Main Phone & True Set-and-Forget Spare Phone
-- **Hybrid Wired + Wireless Standby:** Main Phone in wired mode can now also auto-accept your Spare Phone over BLE whenever no cable is plugged in (wired USB always wins automatically).
-- **Android 11+ Persisted Charging Wake (`DonglePowerWakeJobService`):** Uses `JobScheduler` (`setRequiresCharging(true)`) + dynamic power broadcasts to reliably wake a Spare Phone when car ignition turns on USB power (bypassing Android 8+ manifest broadcast limits).
-- **Single-Packet BLE GATT Handoff (`MTU 512` + 6s watchdog)** and smart driveway Wi-Fi checking so home Wi-Fi never delays Auto-Pilot.
-
-### 4. Redesigned Automotive App Icon & 95% Less Disk I/O
-- **Brand-new AutoForge Icon:** Deep obsidian cockpit gradient with a crimson-to-ember tachometer halo, brushed silver navigation chevron, molten forge core, and clean Material You monochrome icon + matching status-bar icon.
-- **>95% less background flash writes:** Gated noisy per-second AA/QDLink heartbeats and Android framework logcat chatter behind Verbose Logging, keeping the phone cooler on multi-hour drives (~150 KB/hr instead of 4 MB/hr).
-
-## Downloads
-- **`AutoForge-v3.4.0-universal.apk`** — Works on all Android devices (recommended).
-- **`AutoForge-v3.4.0-arm64-v8a.apk`** — Smaller build for modern 64-bit ARM phones.
-- **`AutoForge-v3.4.0-x86_64.apk`** — For x86_64 emulators / tablets.
+### Downloads
+- **`AutoForge-v3.5.0-arm64-v8a.apk`** — recommended for modern 64-bit ARM Android phones (Samsung Galaxy, Lenovo K14 Plus, Pixel, Xiaomi, OnePlus).
+- **`AutoForge-v3.5.0-universal.apk`** — works on every ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+- **`AutoForge-v3.5.0-x86_64.apk`** — for x86_64 emulators / tablets.
 - **`SHA256SUMS.txt`** — SHA-256 verification checksums for all APKs.

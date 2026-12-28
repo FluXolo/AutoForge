@@ -21,6 +21,7 @@ object AppSettings {
     enum class WirelessMode { QDLINK_WIFI, CARBITLINK_P2P }
     enum class DeviceRole { NORMAL, POCKET_PHONE, CAR_DONGLE }
     enum class WifiBandPref { AUTO_5GHZ, BAND_5GHZ, BAND_2GHZ }
+    enum class ProjectionMode { ANDROID_AUTO, BETTERAUTO_COCKPIT, BETTERAUTO_APP }
 
     private fun prefs(context: Context) =
         PreferenceManager.getDefaultSharedPreferences(context)
@@ -34,6 +35,44 @@ object AppSettings {
 
     fun shizukuAutoStart(context: Context): Boolean = prefs(context).getBoolean("shizuku_auto_start", false)
     fun setShizukuAutoStart(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_auto_start", value).apply()
+
+    /**
+     * When true (default in v3.5.0), Shizuku NEVER opens Android Auto Settings or taps on display 0;
+     * it only uses direct `am` commands or the invisible off-screen Virtual Display worker.
+     */
+    fun shizukuSilentOnly(context: Context): Boolean = prefs(context).getBoolean("shizuku_silent_only", true)
+    fun setShizukuSilentOnly(context: Context, value: Boolean) = prefs(context).edit().putBoolean("shizuku_silent_only", value).apply()
+
+    /** Optional Car Interface mode (default: Google Android Auto). */
+    fun projectionMode(context: Context): ProjectionMode =
+        when (prefs(context).getString("projection_mode", "android_auto")) {
+            "betterauto_cockpit" -> ProjectionMode.BETTERAUTO_COCKPIT
+            "betterauto_app" -> ProjectionMode.BETTERAUTO_APP
+            else -> ProjectionMode.ANDROID_AUTO
+        }
+    fun setProjectionMode(context: Context, mode: ProjectionMode) {
+        val v = when (mode) {
+            ProjectionMode.ANDROID_AUTO -> "android_auto"
+            ProjectionMode.BETTERAUTO_COCKPIT -> "betterauto_cockpit"
+            ProjectionMode.BETTERAUTO_APP -> "betterauto_app"
+        }
+        prefs(context).edit().putString("projection_mode", v).apply()
+    }
+
+    fun betterAutoUseMph(context: Context): Boolean = prefs(context).getBoolean("ba_use_mph", false)
+    fun setBetterAutoUseMph(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_use_mph", value).apply()
+
+    fun betterAutoPrivacyMode(context: Context): Boolean = prefs(context).getBoolean("ba_privacy_mode", false)
+    fun setBetterAutoPrivacyMode(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_privacy_mode", value).apply()
+
+    fun betterAutoQuietMode(context: Context): Boolean = prefs(context).getBoolean("ba_quiet_mode", false)
+    fun setBetterAutoQuietMode(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_quiet_mode", value).apply()
+
+    fun betterAutoQuickReplies(context: Context): String = prefs(context).getString("ba_quick_replies", "") ?: ""
+    fun setBetterAutoQuickReplies(context: Context, value: String) = prefs(context).edit().putString("ba_quick_replies", value).apply()
+
+    fun betterAutoFavorites(context: Context): String = prefs(context).getString("ba_favorites", "") ?: ""
+    fun setBetterAutoFavorites(context: Context, value: String) = prefs(context).edit().putString("ba_favorites", value).apply()
 
     fun carStartupMessage(context: Context): String = prefs(context).getString("car_startup_message", "") ?: ""
     fun setCarStartupMessage(context: Context, value: String) = prefs(context).edit().putString("car_startup_message", value).apply()

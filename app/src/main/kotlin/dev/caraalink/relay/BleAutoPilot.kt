@@ -256,7 +256,7 @@ object BleAutoPilot {
         BleOfferCrypto.encryptOffer(offerJson, pinHash)?.let { encryptedOfferBlob = it }
     }
 
-    fun stopBeacon(context: Context) {
+    fun stopBeacon(@Suppress("UNUSED_PARAMETER") context: Context) {
         beaconRunning.set(false)
         advertiseCallback?.let { cb ->
             runCatching { advertiser?.stopAdvertising(cb) }
@@ -381,7 +381,7 @@ object BleAutoPilot {
         }
     }
 
-    fun stopActiveBleScan(context: Context) {
+    fun stopActiveBleScan(@Suppress("UNUSED_PARAMETER") context: Context) {
         if (!activeScanning.compareAndSet(true, false)) return
         activeScanCallback?.let { cb ->
             runCatching { activeScanner?.stopScan(cb) }

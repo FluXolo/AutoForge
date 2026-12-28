@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.fluxolo.rustaabridge"
         minSdk = 29
         targetSdk = 34
-        versionCode = 17
-        versionName = "3.4.0"
+        versionCode = 18
+        versionName = "3.5.0"
         buildConfigField("String", "GIT_SHA", "\"${gitSha()}\"")
     }
 

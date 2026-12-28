@@ -38,10 +38,14 @@
          API 26+, same as any app distributed outside the Play Store. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Package visibility (API 30+): needed to launch Android Auto for the
-         one-click head-unit-server start. -->
+    <!-- Package visibility (API 30+): Android Auto, BetterAuto companion, Shizuku, and nav apps. -->
     <queries>
         <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.simoneluconi.betterauto" />
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.hamondev.shevery" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.waze" />
     </queries>
 
     <application
@@ -103,6 +107,24 @@
             android:name=".aa.AaPreviewActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
+        <activity
+            android:name=".betterauto.BetterAutoPreviewActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
+        <!-- Optional opt-in Notification & Media listener for Built-in BetterAuto Cockpit -->
+        <service
+            android:name=".betterauto.BetterAutoNotificationService"
+            android:exported="true"
+            android:label="@string/ba_notif_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
 
         <service

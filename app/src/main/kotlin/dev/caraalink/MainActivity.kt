@@ -33,6 +33,7 @@ import dev.caraalink.aa.AaSessionProbe
 import dev.caraalink.connection.ConnectionPhase
 import dev.caraalink.connection.ConnectionSnapshot
 import dev.caraalink.connection.ConnectionStateHolder
+import dev.caraalink.betterauto.BetterAutoSettingsScreen
 import dev.caraalink.service.UsbLinkForegroundService
 import dev.caraalink.settings.AppSettings
 import dev.caraalink.ui.AboutScreen
@@ -45,7 +46,7 @@ import dev.caraalink.ui.SettingsScreen
 import dev.caraalink.ui.SetupScreen
 import dev.caraalink.ui.theme.AaBridgeTheme
 
-enum class Screen { SETUP, HOME, SETTINGS, HELP, ABOUT, NEARBY, RELAY, ADVANCED }
+enum class Screen { SETUP, HOME, SETTINGS, HELP, ABOUT, NEARBY, RELAY, ADVANCED, BETTERAUTO }
 
 /** The phone app: one Compose activity; also where Android sends the car's USB attach. */
 class MainActivity : ComponentActivity() {
@@ -166,10 +167,12 @@ class MainActivity : ComponentActivity() {
                 var fromSettings by rememberSaveable { mutableStateOf(false) }
                 var nearbyFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
                 var relayFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
+                var betterAutoFrom by rememberSaveable { mutableStateOf(Screen.HOME) }
                 val back = {
                     screen = when {
                         screen == Screen.NEARBY -> nearbyFrom
                         screen == Screen.RELAY -> relayFrom
+                        screen == Screen.BETTERAUTO -> betterAutoFrom
                         screen == Screen.ADVANCED -> Screen.SETTINGS
                         fromSettings && (screen == Screen.HELP || screen == Screen.ABOUT) -> Screen.SETTINGS
                         else -> Screen.HOME
@@ -178,12 +181,13 @@ class MainActivity : ComponentActivity() {
                 }
                 val openNearby = { from: Screen -> nearbyFrom = from; screen = Screen.NEARBY }
                 val openRelay = { from: Screen -> relayFrom = from; screen = Screen.RELAY }
+                val openBetterAuto = { from: Screen -> betterAutoFrom = from; screen = Screen.BETTERAUTO }
                 BackHandler(enabled = screen != Screen.HOME && screen != Screen.SETUP) { back() }
                 AnimatedContent(
                     targetState = screen,
                     transitionSpec = {
                         val goingBack = targetState == Screen.HOME ||
-                            ((initialState == Screen.HELP || initialState == Screen.ABOUT || initialState == Screen.ADVANCED || initialState == Screen.RELAY) && targetState == Screen.SETTINGS)
+                            ((initialState == Screen.HELP || initialState == Screen.ABOUT || initialState == Screen.ADVANCED || initialState == Screen.RELAY || initialState == Screen.BETTERAUTO) && targetState == Screen.SETTINGS)
                         if (goingBack) {
                             (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(220))) togetherWith
                                 (slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(180)))
@@ -200,6 +204,7 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = { screen = Screen.SETTINGS },
                             onOpenNearby = { openNearby(Screen.HOME) },
                             onOpenRelay = { openRelay(Screen.HOME) },
+                            onOpenBetterAuto = { openBetterAuto(Screen.HOME) },
                         )
                         Screen.SETTINGS -> SettingsScreen(
                             onBack = back,
@@ -207,11 +212,13 @@ class MainActivity : ComponentActivity() {
                             onAbout = { fromSettings = true; screen = Screen.ABOUT },
                             onOpenRelay = { openRelay(Screen.SETTINGS) },
                             onOpenAdvanced = { screen = Screen.ADVANCED },
+                            onOpenBetterAuto = { openBetterAuto(Screen.SETTINGS) },
                         )
                         Screen.RELAY -> RelayScreen(
                             onBack = back,
                             onOpenNearby = { openNearby(Screen.RELAY) },
                         )
+                        Screen.BETTERAUTO -> BetterAutoSettingsScreen(onBack = back)
                         Screen.ADVANCED -> AdvancedSettingsScreen(onBack = back)
                         Screen.HELP -> HelpScreen(onBack = back, onRunSetup = { fromSettings = false; screen = Screen.SETUP })
                         Screen.ABOUT -> AboutScreen(onBack = back)

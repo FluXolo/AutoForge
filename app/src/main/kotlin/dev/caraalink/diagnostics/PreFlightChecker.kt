@@ -96,7 +96,7 @@ object PreFlightChecker {
                     PreFlightItem(
                         id = "usb",
                         title = "USB Car Link",
-                        detail = "${acc.manufacturer ?: "Car"} ${acc.model ?: ""} · Ready".trim(),
+                        detail = "${acc.manufacturer.ifBlank { "Car" }} ${acc.model} · Ready".trim(),
                         status = PreFlightStatus.OK,
                     ),
                 )
@@ -104,7 +104,7 @@ object PreFlightChecker {
                     PreFlightItem(
                         id = "usb",
                         title = "USB Car Link",
-                        detail = "${acc.manufacturer ?: "Car"} detected · Tap to approve USB",
+                        detail = "${acc.manufacturer.ifBlank { "Car" }} detected · Tap to approve USB",
                         status = PreFlightStatus.FAIL,
                         fix = PreFlightFix.PROBE_USB,
                     ),
@@ -144,28 +144,40 @@ object PreFlightChecker {
             },
         )
 
-        // 3. Android Auto Head Unit Server (Main Phone / Single Phone)
+        // 3. Projection Interface / Head Unit Server (Main Phone / Single Phone)
         if (role != AppSettings.DeviceRole.CAR_DONGLE) {
-            val aaRunning = serverRunningOverride ?: AndroidAutoServer.isRunning()
-            items.add(
-                PreFlightItem(
-                    id = "aa_server",
-                    title = "Android Auto Server",
-                    detail = if (aaRunning) {
-                        "Listening on 127.0.0.1:${AndroidAutoServer.PORT}"
-                    } else if (shizukuReady && HeadUnitAutoStart.enabled(app)) {
-                        "Idle (Shizuku will auto-start when car wakes)"
-                    } else {
-                        "Off · Tap Start or enable Shizuku auto-start"
-                    },
-                    status = when {
-                        aaRunning -> PreFlightStatus.OK
-                        shizukuReady && HeadUnitAutoStart.enabled(app) -> PreFlightStatus.OK
-                        else -> PreFlightStatus.WARN
-                    },
-                    fix = if (aaRunning) null else PreFlightFix.START_AA_SERVER,
-                ),
-            )
+            val projMode = AppSettings.projectionMode(app)
+            if (projMode == AppSettings.ProjectionMode.BETTERAUTO_COCKPIT) {
+                items.add(
+                    PreFlightItem(
+                        id = "aa_server",
+                        title = "BetterAuto Cockpit",
+                        detail = "Built-in car launcher ready · No Android Auto server needed",
+                        status = PreFlightStatus.OK,
+                    ),
+                )
+            } else {
+                val aaRunning = serverRunningOverride ?: AndroidAutoServer.isRunning()
+                items.add(
+                    PreFlightItem(
+                        id = "aa_server",
+                        title = if (projMode == AppSettings.ProjectionMode.BETTERAUTO_APP) "BetterAuto Companion" else "Android Auto Server",
+                        detail = if (aaRunning) {
+                            "Listening on 127.0.0.1:${AndroidAutoServer.PORT}"
+                        } else if (shizukuReady && HeadUnitAutoStart.enabled(app)) {
+                            "Idle (Shizuku silent background start ready)"
+                        } else {
+                            "Off · Tap Start or enable Shizuku auto-start"
+                        },
+                        status = when {
+                            aaRunning -> PreFlightStatus.OK
+                            shizukuReady && HeadUnitAutoStart.enabled(app) -> PreFlightStatus.OK
+                            else -> PreFlightStatus.WARN
+                        },
+                        fix = if (aaRunning) null else PreFlightFix.START_AA_SERVER,
+                    ),
+                )
+            }
         }
 
         // 4. Unrestricted Battery (essential for Set & Forget in pocket / glovebox)
@@ -317,7 +329,8 @@ object PreFlightChecker {
             appendLine("Relay Live: hostRunning=${rState.hostRunning} autoPilotActive=${rState.autoPilotActive} bleActive=${rState.bleBeaconActive} clientConnected=${rState.clientConnected} peer=${rState.connectedPeer} band=${rState.wifiBandInfo} err=${rState.lastError}")
             appendLine("Local LAN/AP IPs: $ips")
             appendLine("USB Accessories: $accs")
-            appendLine("Shizuku: ready=${HeadUnitAutoStart.isShizukuReady()} enabled=${HeadUnitAutoStart.enabled(app)} status=${HeadUnitAutoStart.status(app)}")
+            appendLine("Shizuku: ready=${HeadUnitAutoStart.isShizukuReady()} uid=${HeadUnitAutoStart.shizukuUid()} enabled=${HeadUnitAutoStart.enabled(app)} silentOnly=${AppSettings.shizukuSilentOnly(app)} lastMethod='${HeadUnitAutoStart.lastMethod}' status=${HeadUnitAutoStart.status(app)}")
+            appendLine("Projection Mode: ${AppSettings.projectionMode(app).name}")
             appendLine("AA Server 5277 listening: ${AndroidAutoServer.isRunning()}")
             appendLine("--- Checklist (${report.okCount}/${report.items.size} OK) ---")
             for (item in report.items) {
