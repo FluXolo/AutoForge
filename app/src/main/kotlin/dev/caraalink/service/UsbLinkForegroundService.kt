@@ -335,6 +335,7 @@ class UsbLinkForegroundService : Service() {
     }
 
     private fun handleStart(intent: Intent, begin: (UsbAccessory) -> Unit) {
+        @Suppress("DEPRECATION")
         val accessory = intent.getParcelableExtra<UsbAccessory>(UsbManager.EXTRA_ACCESSORY)
         if (accessory == null) {
             Log.w(TAG, "handleStart: ${intent.action} with no EXTRA_ACCESSORY")
