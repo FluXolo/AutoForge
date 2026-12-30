@@ -659,6 +659,54 @@ object HeadUnitAutoStart {
         return !out.startsWith("failed") && !out.startsWith("timed out")
     }
 
+    /**
+     * Pauses or restores Android's Power Saving Mode (`low_power = 0|1`) via allowlisted
+     * Shizuku shell commands (`settings put global low_power` + `cmd power set-mode` fallback).
+     * Prevents Samsung One UI Power Saving from dropping USB AOA after ~1 second.
+     */
+    fun setPowerSaveModeViaShizuku(context: Context, enable: Boolean): Boolean {
+        if (!shizukuReady()) return false
+        val log = DiagnosticLogger(context.applicationContext, "hu-autostart")
+        val out1 = run(Cmd.setLowPowerMode(enable), timeoutMs = 4_000L).trim()
+        log.log("settings put global low_power ${if (enable) 1 else 0} -> ${out1.take(160)}")
+        val failed1 = out1.contains("Exception", ignoreCase = true) ||
+            out1.contains("denied", ignoreCase = true) ||
+            out1.startsWith("failed") ||
+            out1.startsWith("timed out")
+        val pmNow = runCatching {
+            context.applicationContext.getSystemService(PowerManager::class.java)?.isPowerSaveMode == enable
+        }.getOrDefault(false)
+        if (!failed1 && pmNow) return true
+        val out2 = run(Cmd.cmdPowerSetMode(enable), timeoutMs = 4_000L).trim()
+        log.log("cmd power set-mode ${if (enable) 1 else 0} -> ${out2.take(160)}")
+        val failed2 = out2.contains("Exception", ignoreCase = true) ||
+            out2.contains("denied", ignoreCase = true) ||
+            out2.startsWith("failed") ||
+            out2.startsWith("timed out")
+        return !failed1 || !failed2
+    }
+
+    /**
+     * Resets the USB-C gadget controller (`svc usb resetUsbGadget`) via Shizuku so a car head
+     * unit stuck in charging-only mode immediately re-runs its AOA handshake without unplugging.
+     */
+    fun resetUsbGadgetViaShizuku(context: Context): Boolean {
+        if (!shizukuReady()) return false
+        val log = DiagnosticLogger(context.applicationContext, "hu-autostart")
+        val out = run(Cmd.svcUsbResetGadget(), timeoutMs = 5_000L).trim()
+        log.log("svc usb resetUsbGadget -> ${out.take(160)}")
+        return !out.contains("Exception", ignoreCase = true) &&
+            !out.contains("Unknown command", ignoreCase = true) &&
+            !out.startsWith("failed") &&
+            !out.startsWith("timed out")
+    }
+
+    /** Reads `sys.usb.state` via Shizuku for diagnostic logs when debugging charge-only USB ports. */
+    fun readUsbStateViaShizuku(@Suppress("UNUSED_PARAMETER") context: Context): String {
+        if (!shizukuReady()) return "shizuku-offline"
+        return run(Cmd.getPropUsbState(), timeoutMs = 2_500L).trim().take(80).ifBlank { "unknown" }
+    }
+
     /** Optional helper for Spare Phone Auto-Pilot: enables Wi-Fi/BT if turned off. */
     fun ensureRadiosViaShizuku(@Suppress("UNUSED_PARAMETER") context: Context) {
         if (!shizukuReady()) return
@@ -696,6 +744,7 @@ object HeadUnitAutoStart {
             private const val APP_PROCESS = "/system/bin/app_process"
             private const val CMD = "/system/bin/cmd"
             private const val DUMPSYS = "/system/bin/dumpsys"
+            private const val GETPROP = "/system/bin/getprop"
             private const val SVC = "/system/bin/svc"
             private const val SETTINGS = "/system/bin/settings"
             private const val INPUT = "/system/bin/input"
@@ -835,6 +884,14 @@ object HeadUnitAutoStart {
 
             fun svcWifiEnable() = Cmd(listOf(SVC, "wifi", "enable"))
             fun svcBluetoothEnable() = Cmd(listOf(SVC, "bluetooth", "enable"))
+            fun svcUsbResetGadget() = Cmd(listOf(SVC, "usb", "resetUsbGadget"))
+            fun getPropUsbState() = Cmd(listOf(GETPROP, "sys.usb.state"))
+
+            fun setLowPowerMode(enable: Boolean) =
+                Cmd(listOf(SETTINGS, "put", "global", "low_power", if (enable) "1" else "0"))
+
+            fun cmdPowerSetMode(enable: Boolean) =
+                Cmd(listOf(CMD, "power", "set-mode", if (enable) "1" else "0"))
 
             fun setScreenBrightness(level: Int): Cmd {
                 val clamped = level.coerceIn(1, 255)

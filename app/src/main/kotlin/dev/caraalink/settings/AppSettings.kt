@@ -74,6 +74,35 @@ object AppSettings {
     fun betterAutoFavorites(context: Context): String = prefs(context).getString("ba_favorites", "") ?: ""
     fun setBetterAutoFavorites(context: Context, value: String) = prefs(context).edit().putString("ba_favorites", value).apply()
 
+    fun betterAutoNavVoice(context: Context): Boolean = prefs(context).getBoolean("ba_nav_voice", true)
+    fun setBetterAutoNavVoice(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_nav_voice", value).apply()
+
+    fun betterAutoHomeWidgets(context: Context): String =
+        prefs(context).getString("ba_home_widgets", "map,music,notifications,weather") ?: "map,music,notifications,weather"
+    fun setBetterAutoHomeWidgets(context: Context, csv: String) =
+        prefs(context).edit().putString("ba_home_widgets", csv).apply()
+
+    fun betterAutoSavedPlaces(context: Context): String = prefs(context).getString("ba_saved_places", "") ?: ""
+    fun setBetterAutoSavedPlaces(context: Context, value: String) = prefs(context).edit().putString("ba_saved_places", value).apply()
+
+    fun betterAutoRecentPlaces(context: Context): String = prefs(context).getString("ba_recent_places", "") ?: ""
+    fun setBetterAutoRecentPlaces(context: Context, value: String) = prefs(context).edit().putString("ba_recent_places", value).apply()
+
+    fun betterAutoYouTubeBgAudio(context: Context): Boolean = prefs(context).getBoolean("ba_yt_bg_audio", true)
+    fun setBetterAutoYouTubeBgAudio(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_yt_bg_audio", value).apply()
+
+    fun betterAutoYouTubeSoftwareLayer(context: Context): Boolean = prefs(context).getBoolean("ba_yt_sw_layer", false)
+    fun setBetterAutoYouTubeSoftwareLayer(context: Context, value: Boolean) = prefs(context).edit().putBoolean("ba_yt_sw_layer", value).apply()
+
+    fun betterAutoYouTubeStartSection(context: Context): String =
+        prefs(context).getString("ba_yt_start_section", "home") ?: "home"
+    fun setBetterAutoYouTubeStartSection(context: Context, section: String) =
+        prefs(context).edit().putString("ba_yt_start_section", section).apply()
+
+    /** Automatically pause Android Power Saving Mode while connected to the car (via Shizuku) and restore afterward. */
+    fun autoPausePowerSave(context: Context): Boolean = prefs(context).getBoolean("auto_pause_power_save", true)
+    fun setAutoPausePowerSave(context: Context, value: Boolean) = prefs(context).edit().putBoolean("auto_pause_power_save", value).apply()
+
     fun carStartupMessage(context: Context): String = prefs(context).getString("car_startup_message", "") ?: ""
     fun setCarStartupMessage(context: Context, value: String) = prefs(context).edit().putString("car_startup_message", value).apply()
 

@@ -95,4 +95,22 @@ class HeadUnitAutoStartCmdTest {
         assertEquals(listOf("/system/bin/pm", "disable-user", "--user", "0", HeadUnitAutoStart.AA_PACKAGE), dis)
         assertEquals(listOf("/system/bin/pm", "enable", "--user", "0", HeadUnitAutoStart.BETTERAUTO_PACKAGE), ena)
     }
+
+    @Test
+    fun powerSavingAndUsbGadgetRecoveryCommandsAreAllowlistedWithoutShell() {
+        val psOff = HeadUnitAutoStart.Cmd.setLowPowerMode(false).argv
+        val psOn = HeadUnitAutoStart.Cmd.setLowPowerMode(true).argv
+        val cmdOff = HeadUnitAutoStart.Cmd.cmdPowerSetMode(false).argv
+        val usbReset = HeadUnitAutoStart.Cmd.svcUsbResetGadget().argv
+        val usbState = HeadUnitAutoStart.Cmd.getPropUsbState().argv
+
+        assertEquals(listOf("/system/bin/settings", "put", "global", "low_power", "0"), psOff)
+        assertEquals(listOf("/system/bin/settings", "put", "global", "low_power", "1"), psOn)
+        assertEquals(listOf("/system/bin/cmd", "power", "set-mode", "0"), cmdOff)
+        assertEquals(listOf("/system/bin/svc", "usb", "resetUsbGadget"), usbReset)
+        assertEquals(listOf("/system/bin/getprop", "sys.usb.state"), usbState)
+        for (argv in listOf(psOff, psOn, cmdOff, usbReset, usbState)) {
+            assertFalse(argv.any { it.contains("/sh") })
+        }
+    }
 }

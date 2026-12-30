@@ -42,8 +42,8 @@ class UsbAttachTrampolineActivity : Activity() {
             ?: return
         val key = "${accessory.manufacturer}:${accessory.model}:${accessory.version}"
         val now = SystemClock.elapsedRealtime()
-        if (key == lastAttachKey && now - lastAttachMs < 2_000L) {
-            Log.i(TAG, "ignoring duplicate USB attach within 2s ($key)")
+        if (key == lastAttachKey && now - lastAttachMs < 2_000L && UsbLinkForegroundService.hasLiveCableSession()) {
+            Log.i(TAG, "ignoring duplicate USB attach within 2s while session is live ($key)")
             return
         }
         lastAttachKey = key

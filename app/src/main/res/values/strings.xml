@@ -524,4 +524,51 @@
     <string name="ba_map_heading_up">Heading Up</string>
     <string name="ba_map_north_up">North Up</string>
     <string name="ba_map_attribution">© OSM · CARTO</string>
+
+    <!-- v3.8.0: Power Saving Guard, USB Gadget Recovery, BetterAuto Full Parity & YouTube Theater -->
+    <string name="home_power_save_title">Power Saving Mode is ON</string>
+    <string name="home_power_save_body">Samsung/Android Power Saving cuts off car USB after ~1s — tap Fix to turn it off</string>
+    <string name="home_power_save_body_shizuku">Power Saving cuts off car USB after ~1s — tap Fix to pause it instantly via Shizuku</string>
+    <string name="home_power_save_fix">Fix</string>
+    <string name="preflight_fix_disable_ps">Turn Off</string>
+    <string name="power_save_paused_toast">Power Saving Mode turned off — car USB is protected</string>
+    <string name="settings_auto_pause_ps_title">Auto-pause Power Saving while driving</string>
+    <string name="settings_auto_pause_ps_summary">Uses Shizuku to pause Android Power Saving on car connect (prevents 1-second USB drops) and restores it when you unplug</string>
+
+    <string name="ba_cat_youtube">YouTube Car Theater</string>
+    <string name="yt_share_to_car_label">Play on AutoForge Car</string>
+    <string name="yt_shared_sent_toast">Sent YouTube video to BetterAuto Car Screen!</string>
+    <string name="yt_send_link_title">Send YouTube Video or Search to Car</string>
+    <string name="yt_send_link_summary">Paste any YouTube / Shorts / Music link or search phrase to play on the car display</string>
+    <string name="yt_play_now_btn">Play on Car</string>
+    <string name="yt_start_section_title">Default YouTube start page</string>
+    <string name="yt_section_home">YouTube Home</string>
+    <string name="yt_section_music">YouTube Music</string>
+    <string name="yt_section_subs">Subscriptions</string>
+    <string name="yt_section_history">Watch History</string>
+    <string name="yt_bg_audio_title">Keep YouTube audio in background</string>
+    <string name="yt_bg_audio_summary">Continue playing YouTube audio/music while viewing the Live Map or Home screen</string>
+    <string name="yt_sw_layer_title">YouTube software video layer</string>
+    <string name="yt_sw_layer_summary">Fallback rendering mode if your phone GPU shows a black video box on virtual car displays</string>
+
+    <string name="ba_tab_youtube">YouTube</string>
+    <string name="ba_home_calendar">Agenda</string>
+    <string name="ba_home_youtube">YouTube</string>
+    <string name="ba_nav_search">🔍 Navigate</string>
+    <string name="ba_nav_stop">End</string>
+    <string name="ba_nav_saved">Saved Places</string>
+    <string name="ba_nav_recent">Recent Destinations</string>
+    <string name="ba_nav_voice_title">Spoken turn-by-turn voice prompts</string>
+    <string name="ba_nav_voice_summary">Speaks upcoming turns while gently ducking car music</string>
+    <string name="ba_saved_places_title">Saved navigation places (Home / Work)</string>
+    <string name="ba_saved_places_summary">%1$d saved place(s) · Tap to add or clear</string>
+    <string name="ba_cockpit_perms_title">Contacts, Call Log, Calendar &amp; Voice</string>
+    <string name="ba_cockpit_perms_summary">Granted: %1$s · Tap to enable full BetterAuto Cockpit features</string>
+    <string name="ba_perms_updated_toast">BetterAuto Cockpit permissions updated</string>
+    <string name="ba_phone_recents">Recents</string>
+    <string name="ba_phone_contacts">Contacts</string>
+    <string name="ba_phone_keypad">Keypad</string>
+    <string name="ba_notif_read">🔊 Read</string>
+    <string name="ba_notif_dictate">🎙 Dictate</string>
+    <string name="ba_dtc_clear">Clear DTCs</string>
 </resources>

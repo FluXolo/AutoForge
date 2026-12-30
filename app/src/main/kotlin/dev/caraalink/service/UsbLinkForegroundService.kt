@@ -202,6 +202,23 @@ class UsbLinkForegroundService : Service() {
             phoneLog.log(intent.action.orEmpty().substringAfterLast('.'))
     }
 
+    // Detects Samsung/Android Power Saving Mode toggled mid-drive (which drops USB AOA after ~1s).
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) return
+            val active = PowerSaveGuard.isPowerSaveActive(this@UsbLinkForegroundService)
+            phoneLog.log("POWER_SAVE_MODE_CHANGED active=$active hasSession=${session != null}")
+            if (active && (session != null || pendingAccessory != null) &&
+                AppSettings.autoPausePowerSave(this@UsbLinkForegroundService) &&
+                dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()
+            ) {
+                Thread({
+                    PowerSaveGuard.onCarDriveStarted(this@UsbLinkForegroundService)
+                }, "AF-power-guard").start()
+            }
+        }
+    }
+
     private val relayListener: (dev.caraalink.relay.RelayUiState) -> Unit = {
         if (pocketRelayMode) {
             handler.post {
@@ -220,6 +237,7 @@ class UsbLinkForegroundService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         })
+        registerReceiver(powerSaveReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
         ConnectionStateHolder.addListener(stateListener)
         dev.caraalink.relay.RelayStateHolder.addListener(relayListener)
         val filter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
@@ -306,13 +324,26 @@ class UsbLinkForegroundService : Service() {
                 Log.i(TAG, "onStartCommand: ACTION_PREWARM_AA")
                 startForegroundWithMic(wireless = false, needMic = false)
                 Thread({
-                    runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this, fromPrewarm = true) }
+                    runCatching { PowerSaveGuard.onCarDriveStarted(this) }
+                    if (AppSettings.btPrewarmAa(this)) {
+                        runCatching { dev.caraalink.aa.HeadUnitAutoStart.start(this, fromPrewarm = true) }
+                    }
+                    // If the cable is already plugged in (charge-only) when Car BT arrives, recover USB gadget!
+                    val usb = getSystemService(UsbManager::class.java)
+                    val noAcc = runCatching { usb?.accessoryList }.getOrNull().orEmpty().isEmpty()
+                    if (noAcc && PowerSaveGuard.isUsbCablePowered(this) &&
+                        dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()
+                    ) {
+                        runCatching { PowerSaveGuard.recoverStuckUsbPort(this) }
+                    }
                     handler.post {
                         if (!destroyed && activeInstance === this &&
                             session == null && pendingAccessory == null &&
                             !pocketRelayMode && !wirelessQdMode && wirelessLink == null
                         ) {
-                            stopSelfCleanly()
+                            // Never call stopSelfCleanly() here: cleanUp() invokes carGone(stopServer=true),
+                            // which would kill the very Android Auto server we just pre-warmed!
+                            stopPrewarmOnly()
                         }
                     }
                 }, "AA-prewarm").start()
@@ -398,6 +429,7 @@ class UsbLinkForegroundService : Service() {
         if (started) {
             dev.caraalink.aa.HeadUnitAutoStart.carConnected(shizukuServiceToken)
             acquireWakeLock()
+            Thread({ runCatching { PowerSaveGuard.onCarDriveStarted(this) } }, "AF-power-guard").start()
             if (AppSettings.deviceRole(this) == AppSettings.DeviceRole.CAR_DONGLE &&
                 AppSettings.autoPilotEnabled(this)
             ) {
@@ -514,6 +546,7 @@ class UsbLinkForegroundService : Service() {
         runCatching { unregisterReceiver(detachReceiver) }
         runCatching { unregisterReceiver(dynamicPowerReceiver) }
         runCatching { unregisterReceiver(screenReceiver) }
+        runCatching { unregisterReceiver(powerSaveReceiver) }
         releaseWakeLock()
         super.onDestroy()
     }
@@ -968,6 +1001,13 @@ class UsbLinkForegroundService : Service() {
         handler.postDelayed(r, 800L)
     }
 
+    private fun stopPrewarmOnly() {
+        Log.i(TAG, "stopPrewarmOnly: releasing temporary pre-warm foreground service (keeping AA server warm)")
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun cleanUp() {
         transportReconnectRunnable?.let { handler.removeCallbacks(it) }
         transportReconnectRunnable = null
@@ -993,6 +1033,7 @@ class UsbLinkForegroundService : Service() {
         // Wireless sessions leave Android Auto running for a handover; the service ending is the last owner.
         dev.caraalink.aa.AaSessionProbe.active?.stop()
         dev.caraalink.aa.HeadUnitAutoStart.carGone(this, shizukuServiceToken, stopServer = true)
+        Thread({ runCatching { PowerSaveGuard.onCarDriveEnded(applicationContext) } }, "AF-power-restore").start()
         // Searching phases end with the service; NOT_FOUND, FAILED and WIFI_OFF stay for Home.
         ConnectionStateHolder.update {
             val active = it.wireless == WirelessPhase.SEARCHING || it.wireless == WirelessPhase.CONNECTING || it.wireless == WirelessPhase.RECONNECTING
@@ -1089,6 +1130,12 @@ class UsbLinkForegroundService : Service() {
     companion object {
         private const val TAG = "UsbLinkForegroundService"
         @Volatile private var activeInstance: UsbLinkForegroundService? = null
+
+        /** True only when a live cable session is currently running (not after an EIO drop or detach). */
+        fun hasLiveCableSession(): Boolean {
+            val inst = activeInstance ?: return false
+            return !inst.destroyed && !inst.stopping && inst.session != null && inst.pendingAccessory != null
+        }
         private const val CHANNEL_ID = "usb_link"
         private const val NOTIFICATION_ID = 1
         private const val OPEN_TO_RECONNECT_ID = 4

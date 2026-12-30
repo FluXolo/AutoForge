@@ -61,6 +61,23 @@ class CarSession(
     @Volatile
     private var pollThread: Thread? = null
 
+    @Volatile
+    private var shizukuAutoRetried = false
+
+    private val shizukuBinderListener = rikka.shizuku.Shizuku.OnBinderReceivedListener {
+        if (released || shizukuAutoRetried) return@OnBinderReceivedListener
+        val screen = display.screen
+        val waiting = display.mode == CarDisplay.Mode.STATUS &&
+            (screen == CarScreen.WAITING || screen == CarScreen.NOT_RESPONDING)
+        if (waiting && dev.caraalink.aa.HeadUnitAutoStart.enabled(context) &&
+            dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()
+        ) {
+            shizukuAutoRetried = true
+            logger.log("Shizuku binder reconnected while waiting on AA -- automatically retrying silent server start!")
+            main.post { if (!released) openAndroidAuto(forceAndroidAuto = true) }
+        }
+    }
+
     private var aaDecoder: AaVideoDecoder? = null
     @Volatile private var aaRenderSurface: android.view.Surface? = null
     @Volatile private var directPassthroughActive = false
@@ -199,11 +216,23 @@ class CarSession(
                         }
                         return
                     }
+                    val powerSave = dev.caraalink.service.PowerSaveGuard.isPowerSaveActive(context)
+                    val (effectiveFps, effectiveBitRate) = dev.caraalink.service.PowerSaveGuard.safeEncoderParams(
+                        requestedFps = fps,
+                        requestedBitRateBps = bitRate,
+                        powerSaveActive = powerSave,
+                    )
+                    if (powerSave && (effectiveFps != fps || effectiveBitRate != bitRate)) {
+                        logger.log(
+                            "Power Saving Mode active -- throttling encoder ${fps}fps/${bitRate / 1000}kbps -> " +
+                                "${effectiveFps}fps/${effectiveBitRate / 1000}kbps to prevent CPU stall",
+                        )
+                    }
                     val enc = CarVideoEncoder(
                         width,
                         height,
-                        fps,
-                        bitRate,
+                        effectiveFps,
+                        effectiveBitRate,
                         highProfile = AppSettings.h264HighProfile(context),
                         onFrame = { data, isConfig, isKey ->
                             val h = nativeHandle
@@ -309,7 +338,9 @@ class CarSession(
             logger.log("openAccessory() returned null")
             return false
         }
-        logger.log("Opened accessory ${acc.manufacturer}/${acc.model}")
+        logger.log("Opened accessory ${acc.manufacturer}/${acc.model} | ${dev.caraalink.service.PowerSaveGuard.snapshot(context).logLine()}")
+        shizukuAutoRetried = false
+        runCatching { rikka.shizuku.Shizuku.addBinderReceivedListener(shizukuBinderListener) }
         ConnectionStateHolder.update {
             val carId = "${acc.manufacturer}:${acc.model}"
             val resolved = dev.caraalink.settings.CarProfiles.resolveDisplayName(
@@ -427,6 +458,7 @@ class CarSession(
 
     private fun releaseResources() {
         released = true
+        runCatching { rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuBinderListener) }
         if (healthFinalized.compareAndSet(false, true)) {
             dev.caraalink.diagnostics.DriveHealthStore.finishDrive(context)
         }
@@ -708,6 +740,24 @@ class CarSession(
                                 AndroidAutoServer.shouldAutoOpen(display.screen, true)
                             ) {
                                 openAndroidAuto()
+                            }
+                        }
+                        return@Thread
+                    }
+                    // Cold-boot / USB-AOA adbd-restart recovery: if Shizuku wasn't ready on
+                    // initial attach (e.g. adbd bounced when switching to AOA) and just came
+                    // back online seconds later, automatically trigger silent start without
+                    // requiring any manual tap from the driver!
+                    if (!shizukuAutoRetried &&
+                        AppSettings.deviceRole(context) != AppSettings.DeviceRole.CAR_DONGLE &&
+                        dev.caraalink.aa.HeadUnitAutoStart.enabled(context) &&
+                        dev.caraalink.aa.HeadUnitAutoStart.isShizukuReady()
+                    ) {
+                        shizukuAutoRetried = true
+                        logger.log("startServerPoll: Shizuku is now ready -- auto-starting AA server silently")
+                        main.post {
+                            if (!released && display.mode == CarDisplay.Mode.STATUS) {
+                                openAndroidAuto(forceAndroidAuto = true)
                             }
                         }
                         return@Thread

@@ -25,6 +25,7 @@ enum class PreFlightFix {
     OPEN_SHIZUKU,
     START_AA_SERVER,
     FIX_BATTERY,
+    FIX_POWER_SAVE,
     REQUEST_WIRELESS_PERMS,
     OPEN_BT_SETTINGS,
     ENABLE_SET_AND_FORGET,
@@ -78,6 +79,7 @@ object PreFlightChecker {
         val items = mutableListOf<PreFlightItem>()
 
         // 1. USB Car Accessory (Single Phone or Spare Car Dongle)
+        val powerSnap = dev.caraalink.service.PowerSaveGuard.snapshot(app)
         if (role != AppSettings.DeviceRole.POCKET_PHONE) {
             val usb = app.getSystemService(UsbManager::class.java)
             val accs = runCatching { usb?.accessoryList }.getOrNull().orEmpty()
@@ -87,8 +89,14 @@ object PreFlightChecker {
                     PreFlightItem(
                         id = "usb",
                         title = "USB Car Link",
-                        detail = "Plug into car USB data port (not charge-only)",
-                        status = PreFlightStatus.WARN,
+                        detail = when {
+                            powerSnap.anyPowerPlugged && powerSnap.powerSaveActive ->
+                                "Cable charging only — Power Saving Mode blocked car USB handshake"
+                            powerSnap.anyPowerPlugged ->
+                                "USB power detected (charge-only) · Tap to reset USB port & re-detect car"
+                            else -> "Plug into car USB data port (not charge-only)"
+                        },
+                        status = if (powerSnap.anyPowerPlugged) PreFlightStatus.FAIL else PreFlightStatus.WARN,
                         fix = PreFlightFix.PROBE_USB,
                     ),
                 )
@@ -180,9 +188,24 @@ object PreFlightChecker {
             }
         }
 
-        // 4. Unrestricted Battery (essential for Set & Forget in pocket / glovebox)
+        // 4. Unrestricted Battery & System Power Saving Mode
         val pm = app.getSystemService(PowerManager::class.java)
         val unrestricted = pm?.isIgnoringBatteryOptimizations(app.packageName) ?: true
+        if (powerSnap.powerSaveActive) {
+            items.add(
+                PreFlightItem(
+                    id = "power_save",
+                    title = "Power Saving Mode",
+                    detail = if (shizukuReady) {
+                        "ON · Cuts off car USB after ~1s — tap Fix to turn off via Shizuku"
+                    } else {
+                        "ON · Samsung/Android Power Saving drops car USB after ~1s — turn OFF"
+                    },
+                    status = PreFlightStatus.FAIL,
+                    fix = PreFlightFix.FIX_POWER_SAVE,
+                ),
+            )
+        }
         items.add(
             PreFlightItem(
                 id = "battery",
@@ -318,10 +341,12 @@ object PreFlightChecker {
             .ifBlank { "none" }
         val ips = RelayManager.localLanIps().joinToString(", ").ifBlank { "none" }
         val rState = RelayStateHolder.state
+        val powerSnap = dev.caraalink.service.PowerSaveGuard.snapshot(app)
         return buildString {
             appendLine("=== AutoForge Pre-Flight Diagnostic Snapshot ===")
             appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT})")
+            appendLine("Power: ${powerSnap.logLine()} autoPausePowerSave=${AppSettings.autoPausePowerSave(app)}")
             appendLine("Role: ${report.role.name}")
             appendLine("PIN Digest Prefix (match both phones): $pinDigestPrefix")
             appendLine("Auto-Pilot: enabled=${AppSettings.autoPilotEnabled(app)} ble=${AppSettings.autoPilotBleEnabled(app)} band=${AppSettings.autoPilotWifiBand(app)} 5GHzSupported=${RelayManager.is5GHzSupported(app)}")

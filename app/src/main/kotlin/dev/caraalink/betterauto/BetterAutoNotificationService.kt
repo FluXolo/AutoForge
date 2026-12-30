@@ -15,7 +15,13 @@ class BetterAutoNotificationService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        BetterAutoState.setNotifDismissHook { key -> runCatching { cancelNotification(key) } }
         refreshAll()
+    }
+
+    override fun onListenerDisconnected() {
+        BetterAutoState.setNotifDismissHook(null)
+        super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

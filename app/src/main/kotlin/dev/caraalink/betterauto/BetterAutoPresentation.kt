@@ -91,21 +91,37 @@ class BetterAutoPresentation(
 
     /** Handles steering-wheel media keys and back button forwarded from the car head unit. */
     fun handleCarKey(androidKeyCode: Int): Boolean {
+        val onYoutube = BetterAutoState.activeTab.value == BetterAutoTab.YOUTUBE
         return when (androidKeyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                BetterAutoState.mediaPlayPause(context)
+                if (onYoutube) {
+                    BetterAutoYouTubeState.sendAction(BetterAutoYouTubeState.ActionKind.TOGGLE_PLAY)
+                } else {
+                    BetterAutoState.mediaPlayPause(context)
+                }
                 true
             }
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                BetterAutoState.mediaNext(context)
+                if (onYoutube) {
+                    BetterAutoYouTubeState.sendAction(BetterAutoYouTubeState.ActionKind.NEXT_VIDEO)
+                } else {
+                    BetterAutoState.mediaNext(context)
+                }
                 true
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                BetterAutoState.mediaPrevious(context)
+                if (onYoutube) {
+                    BetterAutoYouTubeState.sendAction(BetterAutoYouTubeState.ActionKind.SEEK_BACK_10)
+                } else {
+                    BetterAutoState.mediaPrevious(context)
+                }
                 true
             }
             KeyEvent.KEYCODE_BACK -> {
-                if (BetterAutoState.activeTab.value != BetterAutoTab.HOME) {
+                if (onYoutube && BetterAutoYouTubeState.status.value.fullscreen) {
+                    BetterAutoYouTubeState.sendAction(BetterAutoYouTubeState.ActionKind.TOGGLE_FULLSCREEN)
+                    true
+                } else if (BetterAutoState.activeTab.value != BetterAutoTab.HOME) {
                     BetterAutoState.selectTab(BetterAutoTab.HOME)
                     true
                 } else {

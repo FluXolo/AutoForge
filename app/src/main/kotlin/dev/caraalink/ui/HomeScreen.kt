@@ -225,6 +225,7 @@ fun HomeScreen(
     var shizukuTick by remember { mutableIntStateOf(0) }
     var serverBusy by remember { mutableStateOf(false) }
     var ignoringBattery by remember { mutableStateOf(true) }
+    var powerSaveOn by remember { mutableStateOf(dev.caraalink.service.PowerSaveGuard.isPowerSaveActive(context)) }
     var liveStats by remember { mutableStateOf("") }
     var showHealthDialog by remember { mutableStateOf(false) }
     val driveHistory by dev.caraalink.diagnostics.DriveHealthStore.history.collectAsState()
@@ -240,15 +241,26 @@ fun HomeScreen(
                 projectionMode = AppSettings.projectionMode(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                powerSaveOn = pm?.isPowerSaveMode == true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        val psReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                powerSaveOn = dev.caraalink.service.PowerSaveGuard.isPowerSaveActive(context)
+                shizukuTick++
+            }
+        }
+        runCatching {
+            context.registerReceiver(psReceiver, android.content.IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        }
         val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> shizukuTick++ }
         runCatching { Shizuku.addRequestPermissionResultListener(permListener) }
         val relayListener: (dev.caraalink.relay.RelayUiState) -> Unit = { relayState = it }
         dev.caraalink.relay.RelayStateHolder.addListener(relayListener)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(psReceiver) }
             runCatching { Shizuku.removeRequestPermissionResultListener(permListener) }
             dev.caraalink.relay.RelayStateHolder.removeListener(relayListener)
         }
@@ -265,7 +277,7 @@ fun HomeScreen(
     }
     val shizukuStatus = remember(shizukuTick) { HeadUnitAutoStart.status(context) }
     val shizukuReadyNow = remember(shizukuTick) { HeadUnitAutoStart.isShizukuReady() }
-    val preFlightReport = remember(shizukuTick, serverRunning, ignoringBattery, deviceRole, relayState, connection.phase) {
+    val preFlightReport = remember(shizukuTick, serverRunning, ignoringBattery, powerSaveOn, deviceRole, relayState, connection.phase) {
         dev.caraalink.diagnostics.PreFlightChecker.evaluate(context, serverRunningOverride = serverRunning)
     }
 
@@ -342,6 +354,31 @@ fun HomeScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 )
             }
+        }
+
+        AnimatedVisibility(visible = powerSaveOn) {
+            PowerSaveGuardCard(
+                shizukuReady = shizukuReadyNow,
+                onClick = {
+                    if (HeadUnitAutoStart.isShizukuReady()) {
+                        scope.launch {
+                            val disabled = withContext(Dispatchers.IO) {
+                                dev.caraalink.service.PowerSaveGuard.disablePowerSaveNow(context)
+                            }
+                            powerSaveOn = dev.caraalink.service.PowerSaveGuard.isPowerSaveActive(context)
+                            shizukuTick++
+                            if (disabled) {
+                                Toast.makeText(context, context.getString(R.string.power_save_paused_toast), Toast.LENGTH_SHORT).show()
+                            } else {
+                                dev.caraalink.service.PowerSaveGuard.openBatterySaverSettings(context)
+                            }
+                        }
+                    } else {
+                        dev.caraalink.service.PowerSaveGuard.openBatterySaverSettings(context)
+                    }
+                },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
 
         AnimatedVisibility(visible = !ignoringBattery) {
@@ -727,6 +764,34 @@ private fun BatteryGuardCard(onClick: () -> Unit, modifier: Modifier = Modifier)
     }
 }
 
+@Composable
+private fun PowerSaveGuardCard(shizukuReady: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Dash.Teal.copy(alpha = 0.14f))
+            .border(1.dp, Dash.Teal.copy(alpha = 0.55f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Warning, contentDescription = null, tint = Dash.Teal, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.home_power_save_title), color = Dash.Text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+            Text(
+                stringResource(if (shizukuReady) R.string.home_power_save_body_shizuku else R.string.home_power_save_body),
+                color = Dash.Muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.home_power_save_fix), color = Dash.Teal, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
 /** The main and secondary actions; each state offers its own next step. */
 @Composable
 private fun HomeActions(
@@ -738,6 +803,7 @@ private fun HomeActions(
     onOpenRelay: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isQdWifi = connection.wirelessProtocol?.startsWith("QDLink") == true
     val showForceReset = connection.phase == ConnectionPhase.ERROR ||
         connection.phase == ConnectionPhase.RECONNECTING ||
@@ -760,7 +826,12 @@ private fun HomeActions(
                 GlowButton(stringResource(R.string.home_connect_usb), {
                     val found = dev.caraalink.MainActivity.probeAttachedUsbAccessory(context, acceptAny = true)
                     if (!found) {
-                        Toast.makeText(context, context.getString(R.string.home_usb_not_detected), Toast.LENGTH_LONG).show()
+                        scope.launch {
+                            val rec = withContext(Dispatchers.IO) {
+                                dev.caraalink.service.PowerSaveGuard.recoverStuckUsbPort(context)
+                            }
+                            Toast.makeText(context, rec.detail, Toast.LENGTH_LONG).show()
+                        }
                     }
                 })
                 Spacer(Modifier.height(4.dp))
@@ -770,7 +841,12 @@ private fun HomeActions(
                 GlowButton(stringResource(R.string.home_connect_usb), {
                     val found = dev.caraalink.MainActivity.probeAttachedUsbAccessory(context, acceptAny = true)
                     if (!found) {
-                        Toast.makeText(context, context.getString(R.string.home_usb_not_detected), Toast.LENGTH_LONG).show()
+                        scope.launch {
+                            val rec = withContext(Dispatchers.IO) {
+                                dev.caraalink.service.PowerSaveGuard.recoverStuckUsbPort(context)
+                            }
+                            Toast.makeText(context, rec.detail, Toast.LENGTH_LONG).show()
+                        }
                     }
                 })
                 Spacer(Modifier.height(4.dp))

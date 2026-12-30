@@ -126,6 +126,7 @@ fun SettingsScreen(
     val audioRouterState by ShizukuAudioRouter.state.collectAsState()
     val obdState by ObdManager.snapshot.collectAsState()
     var bypassDriving by remember { mutableStateOf(AppSettings.bypassDrivingLock(context)) }
+    var autoPausePowerSave by remember { mutableStateOf(AppSettings.autoPausePowerSave(context)) }
     var nightModePref by remember { mutableStateOf(AppSettings.nightModePref(context)) }
     var deviceRole by remember { mutableStateOf(AppSettings.deviceRole(context)) }
     var liveStats by remember { mutableStateOf(AppSettings.showHomeLiveStats(context)) }
@@ -179,6 +180,7 @@ fun SettingsScreen(
                 nightModePref = AppSettings.nightModePref(context)
                 btAuto = AppSettings.btAutoConnectEnabled(context)
                 btName = AppSettings.btAutoConnectName(context)
+                autoPausePowerSave = AppSettings.autoPausePowerSave(context)
                 val pm = context.getSystemService(PowerManager::class.java)
                 ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
             }
@@ -389,6 +391,21 @@ fun SettingsScreen(
                     val next = !bypassDriving
                     AppSettings.setBypassDrivingLock(context, next)
                     bypassDriving = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_usb),
+                label = stringResource(R.string.settings_auto_pause_ps_title),
+                supporting = stringResource(R.string.settings_auto_pause_ps_summary),
+                checked = autoPausePowerSave,
+                onCheckedChange = { on ->
+                    AppSettings.setAutoPausePowerSave(context, on)
+                    autoPausePowerSave = on
+                },
+                onRowClick = {
+                    val next = !autoPausePowerSave
+                    AppSettings.setAutoPausePowerSave(context, next)
+                    autoPausePowerSave = next
                 },
             )
             SettingsRow(

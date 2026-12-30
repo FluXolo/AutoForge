@@ -506,4 +506,63 @@
     <string name="health_row_reconnects">عمليات الاستعادة</string>
     <string name="health_row_thermal">الهامش الحراري</string>
     <string name="health_share_btn">مشاركة التقرير</string>
+
+    <!-- v3.7.0 & v3.8.0: خريطة BetterAuto المباشرة + حماية وضع توفير الطاقة + يوتيوب -->
+    <string name="car_connecting_aa">جاري الاتصال بأندرويد أوتو…</string>
+    <string name="car_starting_aa_server">جاري تشغيل خادم أندرويد أوتو…</string>
+    <string name="car_self_healing_aa">جاري إعادة تشغيل خادم أندرويد أوتو…</string>
+    <string name="car_restart_aa">إعادة تشغيل أندرويد أوتو</string>
+    <string name="ba_map_title">خريطة الطرق المباشرة</string>
+    <string name="ba_map_waiting_gps">جاري تحديد موقع GPS…</string>
+    <string name="ba_map_offline_hint">غير متصل — عرض بوصلة GPS والمسار</string>
+    <string name="ba_map_recenter">توسيط</string>
+    <string name="ba_map_heading_up">باتجاه القيادة</string>
+    <string name="ba_map_north_up">الشمال للأعلى</string>
+    <string name="ba_map_attribution">© OSM · CARTO</string>
+
+    <string name="home_power_save_title">وضع توفير الطاقة مُفعّل</string>
+    <string name="home_power_save_body">وضع توفير الطاقة في سامسونج يفصل كابل السيارة بعد ثانية — اضغط لإيقافه</string>
+    <string name="home_power_save_body_shizuku">وضع توفير الطاقة يفصل كابل السيارة بعد ثانية — اضغط لإيقافه فورًا عبر Shizuku</string>
+    <string name="home_power_save_fix">إصلاح</string>
+    <string name="preflight_fix_disable_ps">إيقاف</string>
+    <string name="power_save_paused_toast">تم إيقاف وضع توفير الطاقة — اتصال USB بالسيارة محمي الآن</string>
+    <string name="settings_auto_pause_ps_title">إيقاف وضع توفير الطاقة تلقائيًا أثناء القيادة</string>
+    <string name="settings_auto_pause_ps_summary">يستخدم Shizuku لإيقاف وضع توفير الطاقة عند توصيل السيارة (يمنع فصل الكابل بعد ثانية) ويعيده تلقائيًا بعد الفصل</string>
+
+    <string name="ba_cat_youtube">مشغّل يوتيوب للسيارة</string>
+    <string name="yt_share_to_car_label">تشغيل على شاشة AutoForge</string>
+    <string name="yt_shared_sent_toast">تم إرسال فيديو يوتيوب إلى شاشة السيارة!</string>
+    <string name="yt_send_link_title">إرسال رابط يوتيوب أو بحث إلى السيارة</string>
+    <string name="yt_send_link_summary">الصق أي رابط يوتيوب أو اكتب كلمة بحث لتشغيلها مباشرة على شاشة السيارة</string>
+    <string name="yt_play_now_btn">تشغيل على السيارة</string>
+    <string name="yt_start_section_title">صفحة يوتيوب الافتراضية</string>
+    <string name="yt_section_home">الصفحة الرئيسية</string>
+    <string name="yt_section_music">يوتيوب ميوزيك</string>
+    <string name="yt_section_subs">الاشتراكات</string>
+    <string name="yt_section_history">سجل المشاهدة</string>
+    <string name="yt_bg_audio_title">تشغيل صوت يوتيوب في الخلفية</string>
+    <string name="yt_bg_audio_summary">يستمر صوت يوتيوب والموسيقى أثناء استخدام الخريطة أو الشاشة الرئيسية</string>
+    <string name="yt_sw_layer_title">وضع التوافق لفيديو يوتيوب (Software)</string>
+    <string name="yt_sw_layer_summary">فعّله فقط إذا ظهر الفيديو بشاشة سوداء على شاشة السيارة الافتراضية</string>
+
+    <string name="ba_tab_youtube">يوتيوب</string>
+    <string name="ba_home_calendar">المواعيد</string>
+    <string name="ba_home_youtube">يوتيوب</string>
+    <string name="ba_nav_search">🔍 ملاحة</string>
+    <string name="ba_nav_stop">إنهاء</string>
+    <string name="ba_nav_saved">الأماكن المحفوظة</string>
+    <string name="ba_nav_recent">الوجهات الأخيرة</string>
+    <string name="ba_nav_voice_title">التوجيه الصوتي للملاحة</string>
+    <string name="ba_nav_voice_summary">ينطق الاتجاهات القادمة مع خفض صوت الموسيقى تلقائيًا</string>
+    <string name="ba_saved_places_title">الأماكن المحفوظة (المنزل / العمل)</string>
+    <string name="ba_saved_places_summary">%1$d مكان محفوظ · اضغط للإضافة أو المسح</string>
+    <string name="ba_cockpit_perms_title">جهات الاتصال وسجل المكالمات والتقويم والصوت</string>
+    <string name="ba_cockpit_perms_summary">المُفعّل: %1$s · اضغط لتفعيل جميع ميزات BetterAuto</string>
+    <string name="ba_perms_updated_toast">تم تحديث صلاحيات واجهة BetterAuto</string>
+    <string name="ba_phone_recents">الأخيرة</string>
+    <string name="ba_phone_contacts">الأسماء</string>
+    <string name="ba_phone_keypad">الأرقام</string>
+    <string name="ba_notif_read">🔊 قراءة</string>
+    <string name="ba_notif_dictate">🎙 إملاء</string>
+    <string name="ba_dtc_clear">مسح الأعطال</string>
 </resources>

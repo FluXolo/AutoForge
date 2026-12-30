@@ -1,10 +1,13 @@
 package dev.caraalink.betterauto
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -57,9 +60,11 @@ import kotlinx.coroutines.withContext
 /**
  * Optional Car Interface / BetterAuto settings screen:
  * - Choose between Google Android Auto (default), Built-in BetterAuto Cockpit (zero-setup,
- *   no Google AA required), or External BetterAuto Companion App (`simoneluconi/BetterAuto`).
- * - Customize Cockpit widgets, speed units, privacy, quick replies, and favorite quick-dial contacts.
- * - Manage & switch standalone BetterAuto companion app via Shizuku.
+ *   full navigation, weather, voice, contacts, YouTube theater, OBD-II diagnostics), or
+ *   External BetterAuto Companion App (`simoneluconi/BetterAuto`).
+ * - Configure YouTube Car Player (send link to car, start section, background audio, SW/HW video).
+ * - Configure Turn-by-Turn Navigation voice prompts, saved places, permissions, quick replies,
+ *   and favorite quick-dial contacts.
  */
 @Composable
 fun BetterAutoSettingsScreen(onBack: () -> Unit) {
@@ -68,7 +73,20 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
     var mode by remember { mutableStateOf(AppSettings.projectionMode(context)) }
     var useMph by remember { mutableStateOf(AppSettings.betterAutoUseMph(context)) }
     var privacy by remember { mutableStateOf(AppSettings.betterAutoPrivacyMode(context)) }
+    var navVoice by remember { mutableStateOf(AppSettings.betterAutoNavVoice(context)) }
+    var ytBgAudio by remember { mutableStateOf(AppSettings.betterAutoYouTubeBgAudio(context)) }
+    var ytSwLayer by remember { mutableStateOf(AppSettings.betterAutoYouTubeSoftwareLayer(context)) }
+    var ytStartSection by remember { mutableStateOf(AppSettings.betterAutoYouTubeStartSection(context)) }
     var tick by remember { mutableIntStateOf(0) }
+
+    val cockpitPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        tick++
+        BetterAutoPhoneBook.refreshAsync(context)
+        BetterAutoWeatherCalendar.refreshCalendar(context)
+        Toast.makeText(context, context.getString(R.string.ba_perms_updated_toast), Toast.LENGTH_SHORT).show()
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -80,10 +98,21 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
     }
 
     val notifGranted = remember(tick) { BetterAutoState.isNotificationAccessGranted(context) }
+    val contactsOk = remember(tick) { BetterAutoPhoneBook.hasContactsPermission(context) }
+    val callLogOk = remember(tick) { BetterAutoPhoneBook.hasCallLogPermission(context) }
+    val calOk = remember(tick) { BetterAutoWeatherCalendar.hasCalendarPermission(context) }
     val companion = remember(tick) { BetterAutoCompanion.inspect(context) }
     val favCount = remember(tick) { BetterAutoState.loadFavorites(context).size }
     val replyCount = remember(tick) { BetterAutoState.loadQuickReplies(context).size }
+    val savedPlaceCount = remember(tick) { BetterAutoNavigator.loadSavedPlaces(context).size }
     val shizukuReady = remember(tick) { HeadUnitAutoStart.isShizukuReady() }
+
+    val ytSectionLabel = when (ytStartSection.lowercase()) {
+        "music" -> stringResource(R.string.yt_section_music)
+        "subscriptions" -> stringResource(R.string.yt_section_subs)
+        "history" -> stringResource(R.string.yt_section_history)
+        else -> stringResource(R.string.yt_section_home)
+    }
 
     SubScreen(stringResource(R.string.ba_settings_title), onBack) {
         // 1. Projection Interface Selector
@@ -118,7 +147,90 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        // 2. Built-in BetterAuto Cockpit Customization
+        // 2. YouTube Car Theater Player
+        SettingsSectionHeader(stringResource(R.string.ba_cat_youtube))
+        DashGroup {
+            SettingsRow(
+                icon = rememberVectorPainter(Icons.Rounded.PlayArrow),
+                label = stringResource(R.string.yt_send_link_title),
+                supporting = stringResource(R.string.yt_send_link_summary),
+            ) {
+                val urlInput = EditText(context).apply {
+                    hint = "https://youtu.be/... or search keywords"
+                }
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.yt_send_link_title)
+                    .setView(urlInput)
+                    .setPositiveButton(R.string.yt_play_now_btn) { _, _ ->
+                        val raw = urlInput.text.toString().trim()
+                        if (raw.isNotEmpty()) {
+                            val openedUrl = BetterAutoYouTubeState.openSharedLink(raw)
+                            if (!openedUrl) {
+                                BetterAutoYouTubeState.search(raw)
+                                BetterAutoState.selectTab(BetterAutoTab.YOUTUBE)
+                            }
+                            Toast.makeText(context, context.getString(R.string.yt_shared_sent_toast), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.yt_start_section_title),
+                supporting = ytSectionLabel,
+            ) {
+                val codes = arrayOf("home", "music", "subscriptions", "history")
+                val labels = arrayOf(
+                    context.getString(R.string.yt_section_home),
+                    context.getString(R.string.yt_section_music),
+                    context.getString(R.string.yt_section_subs),
+                    context.getString(R.string.yt_section_history),
+                )
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.yt_start_section_title)
+                    .setSingleChoiceItems(labels, codes.indexOf(ytStartSection).coerceAtLeast(0)) { d, which ->
+                        val picked = codes[which]
+                        AppSettings.setBetterAutoYouTubeStartSection(context, picked)
+                        ytStartSection = picked
+                        d.dismiss()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_server),
+                label = stringResource(R.string.yt_bg_audio_title),
+                supporting = stringResource(R.string.yt_bg_audio_summary),
+                checked = ytBgAudio,
+                onCheckedChange = { on ->
+                    AppSettings.setBetterAutoYouTubeBgAudio(context, on)
+                    ytBgAudio = on
+                },
+                onRowClick = {
+                    val next = !ytBgAudio
+                    AppSettings.setBetterAutoYouTubeBgAudio(context, next)
+                    ytBgAudio = next
+                },
+            )
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_tune),
+                label = stringResource(R.string.yt_sw_layer_title),
+                supporting = stringResource(R.string.yt_sw_layer_summary),
+                checked = ytSwLayer,
+                onCheckedChange = { on ->
+                    AppSettings.setBetterAutoYouTubeSoftwareLayer(context, on)
+                    ytSwLayer = on
+                },
+                onRowClick = {
+                    val next = !ytSwLayer
+                    AppSettings.setBetterAutoYouTubeSoftwareLayer(context, next)
+                    ytSwLayer = next
+                },
+            )
+        }
+
+        // 3. Built-in BetterAuto Cockpit Customization
         SettingsSectionHeader(stringResource(R.string.ba_cat_cockpit))
         DashGroup {
             SettingsRow(
@@ -138,6 +250,101 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
                 },
             ) {
                 BetterAutoState.openNotificationAccessSettings(context)
+            }
+            SettingsRow(
+                icon = painterResource(R.drawable.ic_devices),
+                label = stringResource(R.string.ba_cockpit_perms_title),
+                supporting = stringResource(
+                    R.string.ba_cockpit_perms_summary,
+                    listOf(
+                        if (contactsOk) "Contacts" else null,
+                        if (callLogOk) "Recents" else null,
+                        if (calOk) "Calendar" else null,
+                    ).filterNotNull().joinToString(", ").ifEmpty { "None yet" },
+                ),
+            ) {
+                cockpitPermLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_CONTACTS,
+                        Manifest.permission.READ_CALL_LOG,
+                        Manifest.permission.CALL_PHONE,
+                        Manifest.permission.READ_CALENDAR,
+                        Manifest.permission.RECORD_AUDIO,
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                    ),
+                )
+            }
+            SettingsSwitchRow(
+                icon = painterResource(R.drawable.ic_car),
+                label = stringResource(R.string.ba_nav_voice_title),
+                supporting = stringResource(R.string.ba_nav_voice_summary),
+                checked = navVoice,
+                onCheckedChange = { on ->
+                    AppSettings.setBetterAutoNavVoice(context, on)
+                    navVoice = on
+                },
+                onRowClick = {
+                    val next = !navVoice
+                    AppSettings.setBetterAutoNavVoice(context, next)
+                    navVoice = next
+                },
+            )
+            SettingsRow(
+                icon = rememberVectorPainter(Icons.Rounded.Edit),
+                label = stringResource(R.string.ba_saved_places_title),
+                supporting = stringResource(R.string.ba_saved_places_summary, savedPlaceCount),
+            ) {
+                val labelEt = EditText(context).apply { hint = "Label (e.g. Home or Work)" }
+                val queryEt = EditText(context).apply { hint = "Address or place name to look up" }
+                val box = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(48, 16, 48, 8)
+                    addView(labelEt)
+                    addView(queryEt)
+                }
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.ba_saved_places_title)
+                    .setView(box)
+                    .setPositiveButton(R.string.save) { _, _ ->
+                        val label = labelEt.text.toString().trim()
+                        val q = queryEt.text.toString().trim()
+                        if (label.isNotEmpty() && q.isNotEmpty()) {
+                            scope.launch {
+                                val trip = BetterAutoState.trip.value
+                                val found = withContext(Dispatchers.IO) {
+                                    BetterAutoNavigator.searchPlaces(
+                                        context,
+                                        q,
+                                        if (trip.hasFix) trip.latitude else null,
+                                        if (trip.hasFix) trip.longitude else null,
+                                    )
+                                    // Wait briefly for search result
+                                    var tries = 0
+                                    while (BetterAutoNavigator.searching.value && tries < 25) {
+                                        kotlinx.coroutines.delay(200L)
+                                        tries++
+                                    }
+                                    BetterAutoNavigator.searchResults.value.firstOrNull()?.destination
+                                }
+                                if (found != null) {
+                                    BetterAutoNavigator.saveNamedPlace(
+                                        context,
+                                        found.copy(name = label, address = found.address ?: found.name),
+                                    )
+                                    tick++
+                                    Toast.makeText(context, "Saved $label (${found.name})", Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(context, "Address not found — try a more specific name", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                    .setNeutralButton(R.string.clear) { _, _ ->
+                        AppSettings.setBetterAutoSavedPlaces(context, "")
+                        tick++
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
             }
             SettingsSwitchRow(
                 icon = painterResource(R.drawable.ic_tune),
@@ -225,7 +432,7 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
             }
         }
 
-        // 3. Standalone BetterAuto Companion App (`simoneluconi/BetterAuto`)
+        // 4. Standalone BetterAuto Companion App (`simoneluconi/BetterAuto`)
         SettingsSectionHeader(stringResource(R.string.ba_cat_companion))
         DashGroup {
             SettingsRow(

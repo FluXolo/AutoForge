@@ -32,7 +32,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
 
-enum class BetterAutoTab { HOME, MUSIC, MAP_TRIP, PHONE, NOTIFICATIONS, VITALS }
+enum class BetterAutoTab { HOME, MUSIC, MAP_TRIP, YOUTUBE, PHONE, NOTIFICATIONS, VITALS }
+
+data class MediaControllerSummary(
+    val packageName: String,
+    val appName: String,
+    val playing: Boolean,
+)
 
 data class NowPlayingState(
     val title: String = "",
@@ -42,8 +48,24 @@ data class NowPlayingState(
     val packageName: String = "",
     val playing: Boolean = false,
     val artwork: Bitmap? = null,
+    val accentArgb: Int? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1f,
+    val positionUpdatedElapsedMs: Long = 0L,
     val hasSession: Boolean = false,
-)
+) {
+    fun estimatedPositionMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+        if (!hasSession) return 0L
+        val base = positionMs.coerceAtLeast(0L)
+        val est = if (playing && positionUpdatedElapsedMs > 0L) {
+            base + ((nowElapsedMs - positionUpdatedElapsedMs).coerceAtLeast(0L) * playbackSpeed).toLong()
+        } else {
+            base
+        }
+        return if (durationMs > 0L) est.coerceIn(0L, durationMs) else est
+    }
+}
 
 data class CarNotifItem(
     val key: String,
@@ -113,8 +135,14 @@ object BetterAutoState {
     private val _nowPlaying = MutableStateFlow(NowPlayingState())
     val nowPlaying: StateFlow<NowPlayingState> = _nowPlaying.asStateFlow()
 
+    private val _mediaSessions = MutableStateFlow<List<MediaControllerSummary>>(emptyList())
+    val mediaSessions: StateFlow<List<MediaControllerSummary>> = _mediaSessions.asStateFlow()
+
     private val _notifications = MutableStateFlow<List<CarNotifItem>>(emptyList())
     val notifications: StateFlow<List<CarNotifItem>> = _notifications.asStateFlow()
+
+    private val _incomingPopup = MutableStateFlow<CarNotifItem?>(null)
+    val incomingPopup: StateFlow<CarNotifItem?> = _incomingPopup.asStateFlow()
 
     private val _trip = MutableStateFlow(TripGpsState())
     val trip: StateFlow<TripGpsState> = _trip.asStateFlow()
@@ -132,6 +160,10 @@ object BetterAutoState {
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     @Volatile private var activeController: MediaController? = null
+    @Volatile private var allControllers: List<MediaController> = emptyList()
+    @Volatile private var preferredMediaPkg: String? = null
+    @Volatile private var seenNotifKeys: Set<String> = emptySet()
+    @Volatile private var notifDismissHook: ((String) -> Unit)? = null
     @Volatile private var activeSessionCount = 0
     @Volatile private var locationManager: LocationManager? = null
     @Volatile private var lastLocation: Location? = null
@@ -181,6 +213,10 @@ object BetterAutoState {
                 longitude = location.longitude,
                 trail = nextTrail,
             )
+            appContextRef?.let { ctx ->
+                BetterAutoNavigator.onLocationUpdate(ctx, location.latitude, location.longitude)
+            }
+            BetterAutoWeatherCalendar.maybeRefreshWeather(location.latitude, location.longitude)
         }
 
         @Deprecated("Deprecated in Java")
@@ -229,6 +265,27 @@ object BetterAutoState {
     }
 
     private val clearBannerRunnable = Runnable { _statusBanner.value = null }
+    private val clearPopupRunnable = Runnable { _incomingPopup.value = null }
+
+    fun dismissIncomingPopup() {
+        main.removeCallbacks(clearPopupRunnable)
+        _incomingPopup.value = null
+    }
+
+    internal fun setNotifDismissHook(hook: ((String) -> Unit)?) {
+        notifDismissHook = hook
+    }
+
+    fun dismissNotification(key: String) {
+        notifDismissHook?.invoke(key)
+        _notifications.value = _notifications.value.filterNot { it.key == key }
+        if (_incomingPopup.value?.key == key) dismissIncomingPopup()
+    }
+
+    fun readNotificationAloud(context: Context, item: CarNotifItem) {
+        BetterAutoNavigator.ensureInitialized(context)
+        BetterAutoNavigator.speakPrompt(context, "${item.sender} says: ${item.text}")
+    }
 
     /** Acquires live GPS + MediaSession observers while a Cockpit display or preview is open. */
     @Synchronized
@@ -244,6 +301,13 @@ object BetterAutoState {
             }
             startMediaObserver(app)
             startGpsObserver(app)
+            BetterAutoNavigator.ensureInitialized(app)
+            BetterAutoPhoneBook.refreshAsync(app)
+            BetterAutoWeatherCalendar.refreshCalendar(app)
+            val curTrip = _trip.value
+            if (curTrip.hasFix) {
+                BetterAutoWeatherCalendar.maybeRefreshWeather(curTrip.latitude, curTrip.longitude)
+            }
         }
     }
 
@@ -314,6 +378,23 @@ object BetterAutoState {
         dispatchMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
     }
 
+    fun mediaSeekTo(positionMs: Long) {
+        activeController?.let { ctrl ->
+            runCatching { ctrl.transportControls.seekTo(positionMs.coerceAtLeast(0L)) }
+        }
+    }
+
+    fun switchMediaApp(context: Context, packageName: String) {
+        preferredMediaPkg = packageName
+        val match = allControllers.firstOrNull { it.packageName == packageName }
+        if (match != null) {
+            bindBestController(allControllers, context)
+            runCatching { match.transportControls.play() }
+        } else {
+            launchNavApp(context, packageName)
+        }
+    }
+
     fun adjustVolume(context: Context, up: Boolean) {
         val am = context.getSystemService(AudioManager::class.java) ?: return
         val dir = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
@@ -355,7 +436,24 @@ object BetterAutoState {
     }
 
     internal fun bindBestController(controllers: List<MediaController>, context: Context?) {
-        val best = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        allControllers = controllers
+        _mediaSessions.value = controllers.map { ctrl ->
+            val pkg = ctrl.packageName.orEmpty()
+            val label = context?.let { ctx ->
+                runCatching {
+                    val ai = ctx.packageManager.getApplicationInfo(pkg, 0)
+                    ctx.packageManager.getApplicationLabel(ai).toString()
+                }.getOrNull()
+            } ?: pkg.substringAfterLast('.')
+            MediaControllerSummary(
+                packageName = pkg,
+                appName = label,
+                playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING,
+            )
+        }.distinctBy { it.packageName }
+
+        val best = preferredMediaPkg?.let { pref -> controllers.firstOrNull { it.packageName == pref } }
+            ?: controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: controllers.firstOrNull()
         if (best?.sessionToken != activeController?.sessionToken) {
             runCatching { activeController?.unregisterCallback(controllerCallback) }
@@ -371,13 +469,19 @@ object BetterAutoState {
 
     private fun publishController(ctrl: MediaController, context: Context?) {
         val meta = ctrl.metadata
+        val pb = ctrl.playbackState
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST).orEmpty()
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
         val art = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-        val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+        val accentArgb = BetterAutoWeatherCalendar.extractAccentArgb(art)
+        val playing = pb?.state == PlaybackState.STATE_PLAYING
+        val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val posMs = pb?.position?.coerceAtLeast(0L) ?: 0L
+        val speed = pb?.playbackSpeed?.takeIf { it > 0f } ?: 1f
+        val updatedAt = pb?.lastPositionUpdateTime?.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
         val pkg = ctrl.packageName.orEmpty()
         val appName = context?.let { ctx ->
             runCatching {
@@ -393,6 +497,11 @@ object BetterAutoState {
             packageName = pkg,
             playing = playing,
             artwork = art,
+            accentArgb = accentArgb,
+            positionMs = posMs,
+            durationMs = durationMs,
+            playbackSpeed = speed,
+            positionUpdatedElapsedMs = updatedAt,
             hasSession = true,
         )
     }
@@ -400,6 +509,15 @@ object BetterAutoState {
     // ---- Notifications & Quick Replies (RAM-only) ----
 
     internal fun updateNotifications(items: List<CarNotifItem>) {
+        val newest = items.firstOrNull()
+        if (activeSessionCount > 0 && !_quietMode.value && newest != null && newest.key !in seenNotifKeys) {
+            if (_activeTab.value != BetterAutoTab.NOTIFICATIONS) {
+                _incomingPopup.value = newest
+                main.removeCallbacks(clearPopupRunnable)
+                main.postDelayed(clearPopupRunnable, 6_500L)
+            }
+        }
+        seenNotifKeys = items.map { it.key }.toSet()
         _notifications.value = items
     }
 
@@ -473,6 +591,7 @@ object BetterAutoState {
                             altitudeM = if (seeded.hasAltitude()) seeded.altitude else cur.altitudeM,
                             trail = if (cur.trail.isEmpty()) listOf(seeded.latitude to seeded.longitude) else cur.trail,
                         )
+                        BetterAutoWeatherCalendar.maybeRefreshWeather(seeded.latitude, seeded.longitude)
                     }
                 }
                 if (fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {

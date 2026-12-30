@@ -1,31 +1,43 @@
-## AutoForge v3.7.0 — Zero-Freeze Reliability, Silent AA Self-Healer & BetterAuto Live GPS Road Map
+## AutoForge v3.8.0 — Power Saving USB Guard, Full BetterAuto Parity & YouTube Car Theater
 
-Made by **Fluxolo** · [`FluXolo/AutoForge`](https://github.com/FluXolo/AutoForge) · Upgrades cleanly in place over `v3.6.0` and earlier (`io.github.fluxolo.rustaabridge`).
+### Power Saving Mode & Zero-Drop USB Recovery
+- **Power Saving Mode Guard (`PowerSaveGuard`)**:
+  - Fixes Samsung One UI / Android Power Saving Mode cutting off car USB / AOA connections after ~1 second and leaving the port stuck in charge-only mode.
+  - Automatically pauses Power Saving Mode while driving via allowlisted Shizuku commands (`settings put global low_power 0`, default ON in Settings) and cleanly restores it when you unplug.
+  - Live Home Screen & Pre-Flight warning banner with 1-tap **Fix** when Power Saving Mode is active.
+  - Adaptive Power-Saving Encoder fallback: if Power Saving Mode stays active (e.g. without Shizuku), automatically throttles H.264 output to `30 fps / 2.5 Mbps` so a 70%-capped CPU never stalls or trips the USB write watchdog.
+- **Smart USB Gadget Recovery (`svc usb resetUsbGadget`)**:
+  - Tapping **Connect USB** (or Pre-Flight USB fix) while the cable supplies power (`BATTERY_PLUGGED_USB`) without AOA now automatically pauses Power Saving, resets the USB-C gadget controller via Shizuku so the car head unit immediately re-runs AOA without unplugging, and re-probes automatically over 5 seconds.
+- **Pre-Warm, Cold Shizuku & Rapid-Replug Race Fixes**:
+  - Fixed `ACTION_PREWARM_AA` shutting down via `cleanUp()` -> `carGone(stopServer = true)`, which could stop the very Android Auto server it just pre-warmed.
+  - Fixed cold-attach Shizuku race (when USB AOA briefly bounces `adbd`): `CarSession` now automatically triggers silent AA server start via `Shizuku.OnBinderReceivedListener` and `startServerPoll()` the moment Shizuku reconnects — zero manual taps required.
+  - Fixed `UsbAttachTrampolineActivity` 2-second dedup dropping genuine immediate reconnects after a 1-second `EIO`/`ENODEV` drop.
 
-### 1. Fixed "Stuck on Welcome Message / Android Auto Never Starts" (Zero-Connect Port 5277 Probe)
-- **Root Cause Eliminated:** Replaced the active TCP `Socket().connect()` port check inside the silent Shizuku off-screen virtual display worker (`HeadUnitShellWorker`) with a **100% zero-connect passive listener check** (`/proc/net/tcp6` + `/proc/net/tcp` scan with `ServerSocket` `reuseAddress = false` bind-only fallback).
-- Android Auto's `DeveloperHeadUnitNetworkService` serves only a single client slot — previously, opening and closing a probe socket consumed that slot right after starting the server and caused `VERSION_REQUEST` to time out indefinitely. Now AA's single slot is never touched before `AaSessionProbe` connects.
-- Added post-click and post-listen settle timings plus IPv6 wildcard support in Rust `car_session::is_listening`, and paused Home screen port polling while Shizuku is transitioning the server.
+### Built-in BetterAuto Cockpit — Full Upstream Feature Parity
+- **Turn-by-Turn Navigation (`BetterAutoNavigation`)**:
+  - Free **Photon (OpenStreetMap)** place search biased near car GPS + Android Geocoder fallback + Saved Places (Home / Work) & Recent Destinations.
+  - Free **Valhalla (FOSSGIS OSM)** turn-by-turn routing with automatic **OSRM** fallback, live route polyline + destination pin drawn directly on the Compose Canvas road map, speed-aware auto-zoom, next-turn maneuver HUD, off-route auto-rerouting, and spoken **TTS voice prompts** with audio ducking.
+- **Live Outside Weather & Calendar Agenda**:
+  - Free **Open-Meteo** live outside temperature & weather conditions on the Clock widget and Status Bar (metric/imperial synced).
+  - Device Calendar Agenda widget (opt-in `READ_CALENDAR`) with 1-tap navigate to event locations.
+- **Music & Status Bar Parity**:
+  - Persistent mini Now-Playing / YouTube pill in the Status Bar across all tabs.
+  - Dynamic album-art color extraction tinting the Music widget & Fullscreen Music screen, interactive live seek/scrub progress bar, and multi-app Media Session switcher.
+- **Full Phone Experience**:
+  - Sub-tabs for **Favorites**, **Recents** (real Call Log), **Contacts** with **A–Z Alphabet Jump**, and **Keypad**, plus Active Call mic mute control.
+- **Notifications & Voice Assistant**:
+  - Incoming Notification Heads-Up Banner on any tab, app filter chips, **TTS Read Aloud**, **Voice Dictated Replies**, quick replies, and 1-tap Dismiss.
+  - In-Car **Voice Assistant** (`🎙`) supporting *"Navigate to..."*, *"YouTube..."*, *"Call..."*, *"Play / Pause / Next"*, *"Read messages"*, *"Quiet mode"*, and tab switching.
+- **OBD-II Fault Code Diagnostics**:
+  - Built-in plain-English SAE J2012 OBD-II fault code explanations + **Clear DTCs** action directly in the Vehicle/Vitals tab.
 
-### 2. Automatic Silent Zombie-5277 Self-Healer & Fast Handshake Recovery
-- **Fast Handshake Timeout (`aa-proto::session`):** Added a dedicated `3.5 s` loopback handshake timeout (`6 s` over relay) for `VERSION_REQUEST` & TLS instead of stalling `15 s × 8 = 120 s`, restoring the full `15 s` read timeout once TLS is established.
-- **Automatic Silent Self-Recovery:** If local `127.0.0.1:5277` ever accepts TCP connections but sends zero bytes twice in a row (~7 s), AutoForge automatically invokes `HeadUnitAutoStart.restartCleanly()` (`am force-stop` + silent restart, automatically trying DisplayManager off-screen fallback if VDM wedged) and reconnects hands-free.
-
-### 3. Eliminated 15-Second USB Self-Disconnect Loop & Unplugged Battery Drain
-- **Bulletproof `UsbLinkForegroundService` Singleton Guard:** Fixed a lifecycle race where tapping *Force Reset Car Link* caused the outgoing session's synchronous error state to destroy Service Instance #1 while leaving an orphaned delayed reconnect timer running — causing two service instances to collide on the USB accessory FD every 15 seconds.
-- `onDestroy()` now clears all pending Handler callbacks (`removeCallbacksAndMessages(null)`), `stateListener` marshals strictly onto the main Looper, and at most one reconnect timer can ever exist.
-- **Bounded Unplugged Stop (`bridge-core::link_policy`):** QDLink reconnects now check `UsbManager.accessoryList` and stop cleanly after 5 consecutive physically-absent checks (~30 s bounce grace), ending unplugged wake-lock spin while preserving unlimited in-drive recovery whenever the cable is attached.
-
-### 4. Interactive Car Welcome Screen & Zero-Freeze Video/Sensor Hardening
-- **Live Car Welcome Overlay (`AaCarPresentation`):** Keeps your custom welcome message plus a live connection status line and progress spinner that vanish on the very first decoded AA frame. If video takes more than 6 seconds, two road-safe car-screen escape buttons (**Restart Android Auto** and **Open BetterAuto**) fade in automatically.
-- **Hardware Decoder Crash Recovery (`AaVideoDecoder`):** Automatically recreates `MediaCodec` on the active surface and requests a fresh IDR keyframe on non-transient codec errors, isolates per-presentation decoder teardown against races, guards against oversized NAL overflows, and synchronizes `DayNightController` sensor registration.
-
-### 5. BetterAuto Cockpit Live GPS Road Map (Zero-SDK, Day/Night & Offline Cache)
-- **Live Moving Street Map Inside Home & Map Tabs:** Added a pure Compose Canvas Web Mercator slippy-tile road map (CARTO Dark Matter / Voyager `@2x` retina tiles with OpenStreetMap HTTPS fallback) that renders at 60 FPS inside Android `Presentation` virtual displays with zero WebView/SurfaceView black-screen issues.
-- **Automotive Navigation Features:** Live GPS route breadcrumb trail, rotating vehicle heading chevron, **Heading-Up / North-Up** toggle, touch drag-to-pan with one-tap **Center**, `+`/`−` zoom (`z11..18`), automatic Day/Night map style switching, instant last-known-location seeding, dual-tier RAM + bounded disk cache (`ba_map_tiles`) for offline commutes/tunnels, and 1-tap launchers for Android Auto, Google Maps, and Waze.
+### Built-in YouTube Car Theater Player
+- Dedicated **YouTube** tab (`BetterAutoYouTubeLayer`) using a persistent hardware-accelerated `WebView` mounted in the car `Presentation` (with 1-tap `SW/HW` video layer toggle for universal GPU compatibility).
+- Full `WebChromeClient` **Theater Fullscreen** mode, car-safe transport controls (`-10s`, Play/Pause, `+10s`, Next, `1x–2x` Speed), persistent sign-in cookies, steering-wheel media key controls, **On-Screen Car QWERTY Search Keyboard**, **Voice Search**, and **Background Audio Keep-Alive** so YouTube music/podcasts keep playing while viewing the Live Map.
+- **Share from Phone to Car**: share any `youtube.com`, `youtu.be`, `music.youtube.com`, or Shorts link to **Play on AutoForge Car** (or paste in BetterAuto Settings) to play immediately on the car screen.
 
 ### Downloads
-- **`AutoForge-v3.7.0-arm64-v8a.apk`** — recommended for modern 64-bit ARM Android phones (Samsung Galaxy, Lenovo K14 Plus, Pixel, Xiaomi, OnePlus).
-- **`AutoForge-v3.7.0-universal.apk`** — works on every ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
-- **`AutoForge-v3.7.0-x86_64.apk`** — for x86_64 emulators / tablets.
-- **`SHA256SUMS.txt`** — SHA-256 verification checksums for all APKs.
+- **`AutoForge-v3.8.0-arm64-v8a.apk`** — Recommended for modern 64-bit Android phones (Galaxy S25/S26, Lenovo K14 Plus, Pixel, etc.)
+- **`AutoForge-v3.8.0-universal.apk`** — Universal APK supporting all ABIs
+- **`AutoForge-v3.8.0-x86_64.apk`** — For x86_64 emulators / head units
+- **`SHA256SUMS.txt`** — Verified SHA-256 checksums for every APK

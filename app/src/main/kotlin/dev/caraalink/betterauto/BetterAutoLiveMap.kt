@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,13 +70,21 @@ fun BetterAutoLiveRoadMap(
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
     initialZoom: Int = SlippyTileMath.DEFAULT_ZOOM,
+    activeRoute: ActiveNavRoute? = null,
     onTapNonInteractive: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val tileRevision by BetterAutoTileCache.revision.collectAsState()
     val offlineDetected by BetterAutoTileCache.offlineDetected.collectAsState()
 
-    var zoom by remember { mutableIntStateOf(initialZoom.coerceIn(SlippyTileMath.MIN_ZOOM, SlippyTileMath.MAX_ZOOM)) }
+    var manualZoom by remember { mutableStateOf<Int?>(null) }
+    val autoZoom = when {
+        !trip.hasFix -> initialZoom
+        trip.speedKmh >= 85f -> 14
+        trip.speedKmh >= 48f -> 15
+        else -> initialZoom
+    }.coerceIn(SlippyTileMath.MIN_ZOOM, SlippyTileMath.MAX_ZOOM)
+    val zoom = (manualZoom ?: autoZoom).coerceIn(SlippyTileMath.MIN_ZOOM, SlippyTileMath.MAX_ZOOM)
     var headingUp by remember { mutableStateOf(true) }
     var panOffsetX by remember { mutableFloatStateOf(0f) }
     var panOffsetY by remember { mutableFloatStateOf(0f) }
@@ -167,6 +174,36 @@ fun BetterAutoLiveRoadMap(
                     }
                 }
 
+                // Draw active turn-by-turn navigation route polyline (casing + vibrant route line + destination pin).
+                if (activeRoute != null && activeRoute.points.size >= 2) {
+                    val routePath = Path()
+                    var destX = 0f
+                    var destY = 0f
+                    activeRoute.points.forEachIndexed { idx, (lat, lon) ->
+                        val (ptX, ptY) = SlippyTileMath.latLonToTileFractional(lat, lon, zoom)
+                        val sx = cx + ((ptX - viewCenterTileX) * tilePx).toFloat()
+                        val sy = cy + ((ptY - viewCenterTileY) * tilePx).toFloat()
+                        if (idx == 0) routePath.moveTo(sx, sy) else routePath.lineTo(sx, sy)
+                        if (idx == activeRoute.points.lastIndex) {
+                            destX = sx
+                            destY = sy
+                        }
+                    }
+                    val routeColor = Color(0xFF38BDF8)
+                    drawPath(
+                        path = routePath,
+                        color = Color(0xFF0C4A6E),
+                        style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path = routePath,
+                        color = routeColor,
+                        style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawCircle(color = Color.White, radius = 14f, center = Offset(destX, destY))
+                    drawCircle(color = accentColor, radius = 9f, center = Offset(destX, destY))
+                }
+
                 // Draw live GPS route breadcrumb trail.
                 if (trip.trail.size >= 2) {
                     val path = Path()
@@ -246,14 +283,14 @@ fun BetterAutoLiveRoadMap(
             ) {
                 MapControlCircle("+", pillBg, lineColor, textColor) {
                     if (zoom < SlippyTileMath.MAX_ZOOM) {
-                        zoom++
+                        manualZoom = zoom + 1
                         panOffsetX *= 2f
                         panOffsetY *= 2f
                     }
                 }
                 MapControlCircle("−", pillBg, lineColor, textColor) {
                     if (zoom > SlippyTileMath.MIN_ZOOM) {
-                        zoom--
+                        manualZoom = zoom - 1
                         panOffsetX *= 0.5f
                         panOffsetY *= 0.5f
                     }
@@ -265,6 +302,7 @@ fun BetterAutoLiveRoadMap(
                     fg = if (headingUp) accentColor else textColor,
                 ) {
                     headingUp = !headingUp
+                    manualZoom = null
                     panOffsetX = 0f
                     panOffsetY = 0f
                 }

@@ -159,6 +159,7 @@ fun PreFlightChecklistCard(
                                 PreFlightFix.OPEN_SHIZUKU, PreFlightFix.OPEN_BT_SETTINGS -> stringResource(R.string.preflight_fix_open)
                                 PreFlightFix.START_AA_SERVER -> stringResource(R.string.preflight_fix_start)
                                 PreFlightFix.FIX_BATTERY -> stringResource(R.string.preflight_fix_allow)
+                                PreFlightFix.FIX_POWER_SAVE -> stringResource(R.string.preflight_fix_disable_ps)
                                 PreFlightFix.ENABLE_SET_AND_FORGET -> stringResource(R.string.preflight_fix_enable)
                             }
                             val pillShape = RoundedCornerShape(10.dp)
@@ -172,9 +173,16 @@ fun PreFlightChecklistCard(
                                             PreFlightFix.PROBE_USB -> {
                                                 val ok = MainActivity.probeAttachedUsbAccessory(context, acceptAny = true)
                                                 if (!ok) {
-                                                    Toast.makeText(context, context.getString(R.string.home_usb_not_detected), Toast.LENGTH_LONG).show()
+                                                    scope.launch {
+                                                        val rec = withContext(Dispatchers.IO) {
+                                                            dev.caraalink.service.PowerSaveGuard.recoverStuckUsbPort(context)
+                                                        }
+                                                        Toast.makeText(context, rec.detail, Toast.LENGTH_LONG).show()
+                                                        onRefresh()
+                                                    }
+                                                } else {
+                                                    onRefresh()
                                                 }
-                                                onRefresh()
                                             }
                                             PreFlightFix.GRANT_SHIZUKU -> {
                                                 HeadUnitAutoStart.requestPermission()
@@ -199,6 +207,23 @@ fun PreFlightChecklistCard(
                                                 }
                                             }
                                             PreFlightFix.FIX_BATTERY -> openBatteryOptimizationSettings(context)
+                                            PreFlightFix.FIX_POWER_SAVE -> {
+                                                if (HeadUnitAutoStart.isShizukuReady()) {
+                                                    scope.launch {
+                                                        val off = withContext(Dispatchers.IO) {
+                                                            dev.caraalink.service.PowerSaveGuard.disablePowerSaveNow(context)
+                                                        }
+                                                        if (off) {
+                                                            Toast.makeText(context, context.getString(R.string.power_save_paused_toast), Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            dev.caraalink.service.PowerSaveGuard.openBatterySaverSettings(context)
+                                                        }
+                                                        onRefresh()
+                                                    }
+                                                } else {
+                                                    dev.caraalink.service.PowerSaveGuard.openBatterySaverSettings(context)
+                                                }
+                                            }
                                             PreFlightFix.REQUEST_WIRELESS_PERMS -> {
                                                 permLauncher.launch(PreFlightChecker.requiredWirelessPermissions(report.role))
                                             }

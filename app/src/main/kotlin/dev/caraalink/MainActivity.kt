@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
         )
         maybeAutoStartOnAttach(intent, recreated = savedInstanceState != null)
         maybeStartAaTls(intent)
+        maybeHandleSharedYouTubeIntent(intent)
         val firstScreen = if (AppSettings.setupComplete(this)) Screen.HOME else Screen.SETUP
         setContent {
             AaBridgeTheme {
@@ -233,6 +234,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun maybeHandleSharedYouTubeIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        if (shared.isEmpty()) return
+        if (dev.caraalink.betterauto.BetterAutoYouTubeState.openSharedLink(shared)) {
+            Toast.makeText(this, getString(R.string.yt_shared_sent_toast), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -313,6 +323,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         Log.i(TAG, "onNewIntent: action=${intent.action}")
         maybeAutoStartOnAttach(intent)
+        maybeHandleSharedYouTubeIntent(intent)
         if (intent.action == Intent.ACTION_MAIN &&
             AppSettings.deviceRole(this) != AppSettings.DeviceRole.POCKET_PHONE
         ) {

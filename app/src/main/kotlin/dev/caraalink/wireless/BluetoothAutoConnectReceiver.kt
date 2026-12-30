@@ -68,6 +68,9 @@ class BluetoothAutoConnectReceiver : BroadcastReceiver() {
                 val prewarm = AppSettings.btPrewarmAa(context) &&
                     HeadUnitAutoStart.enabled(context) &&
                     !AndroidAutoServer.isRunning()
+                val needsPowerSaveGuard = dev.caraalink.service.PowerSaveGuard.isPowerSaveActive(context) &&
+                    AppSettings.autoPausePowerSave(context) &&
+                    HeadUnitAutoStart.isShizukuReady()
                 val autoWireless = AppSettings.autoSearchWireless(context)
                 if (autoWireless) {
                     val action = if (AppSettings.wirelessMode(context) == AppSettings.WirelessMode.QDLINK_WIFI) {
@@ -78,8 +81,8 @@ class BluetoothAutoConnectReceiver : BroadcastReceiver() {
                     val svc = Intent(context, UsbLinkForegroundService::class.java).setAction(action)
                     runCatching { context.startForegroundService(svc) }
                         .onFailure { logger.log("startForegroundService(wireless) failed: $it") }
-                } else if (prewarm) {
-                    logger.log("BT ACL_CONNECTED pre-warming Android Auto Head Unit Server (no Wi-Fi search)")
+                } else if (prewarm || needsPowerSaveGuard) {
+                    logger.log("BT ACL_CONNECTED pre-warming car link (prewarmAa=$prewarm powerSaveGuard=$needsPowerSaveGuard)")
                     val svc = Intent(context, UsbLinkForegroundService::class.java)
                         .setAction(UsbLinkForegroundService.ACTION_PREWARM_AA)
                     runCatching { context.startForegroundService(svc) }
