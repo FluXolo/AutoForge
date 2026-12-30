@@ -164,6 +164,7 @@ fun BetterAutoCockpitRoot(
     val weather by BetterAutoWeatherCalendar.weather.collectAsState()
     val calendarEvents by BetterAutoWeatherCalendar.events.collectAsState()
     val ytStatus by BetterAutoYouTubeState.status.collectAsState()
+    val ytPendingCmd by BetterAutoYouTubeState.pendingCommand.collectAsState()
     val voiceState by BetterAutoVoiceAssistant.uiState.collectAsState()
     val nightOverride by BetterAutoState.nightOverride.collectAsState()
     val privacyMode by BetterAutoState.privacyMode.collectAsState()
@@ -181,6 +182,13 @@ fun BetterAutoCockpitRoot(
     var connSnap by remember { mutableStateOf(ConnectionStateHolder.snapshot) }
     var useMph by remember { mutableStateOf(AppSettings.betterAutoUseMph(context)) }
     var homeWidget by remember { mutableStateOf(HomeSecondaryWidget.AUTO) }
+    var youtubeMounted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeTab, ytPendingCmd) {
+        if (activeTab == BetterAutoTab.YOUTUBE || ytPendingCmd != null) {
+            youtubeMounted = true
+        }
+    }
 
     DisposableEffect(Unit) {
         BetterAutoState.acquire(context)
@@ -283,19 +291,22 @@ fun BetterAutoCockpitRoot(
                             vertical = if (ytFullscreen) 0.dp else 10.dp,
                         ),
                 ) {
-                    // Persistent YouTube Layer: stays mounted for background audio while viewing Map/Home!
-                    BetterAutoYouTubeLayer(
-                        visible = activeTab == BetterAutoTab.YOUTUBE,
-                        isDark = p.isDark,
-                        accentColor = p.accent,
-                        surfaceColor = p.surface,
-                        surface2Color = p.surface2,
-                        lineColor = p.line,
-                        textColor = p.text,
-                        mutedTextColor = p.text2,
-                        onRequestVoiceYouTube = { BetterAutoVoiceAssistant.startListening(context) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    // Persistent YouTube Layer: lazy-mounted on first use (0 RAM/CPU overhead when
+                    // driving without YouTube), then stays mounted for background audio while viewing Map/Home!
+                    if (youtubeMounted) {
+                        BetterAutoYouTubeLayer(
+                            visible = activeTab == BetterAutoTab.YOUTUBE,
+                            isDark = p.isDark,
+                            accentColor = p.accent,
+                            surfaceColor = p.surface,
+                            surface2Color = p.surface2,
+                            lineColor = p.line,
+                            textColor = p.text,
+                            mutedTextColor = p.text2,
+                            onRequestVoiceYouTube = { BetterAutoVoiceAssistant.startListening(context) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
                     if (activeTab != BetterAutoTab.YOUTUBE) {
                         when (activeTab) {

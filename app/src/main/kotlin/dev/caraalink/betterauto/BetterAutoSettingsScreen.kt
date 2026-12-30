@@ -324,7 +324,9 @@ fun BetterAutoSettingsScreen(onBack: () -> Unit) {
                                         kotlinx.coroutines.delay(200L)
                                         tries++
                                     }
-                                    BetterAutoNavigator.searchResults.value.firstOrNull()?.destination
+                                    val dest = BetterAutoNavigator.searchResults.value.firstOrNull()?.destination
+                                    BetterAutoNavigator.clearSearch()
+                                    dest
                                 }
                                 if (found != null) {
                                     BetterAutoNavigator.saveNamedPlace(
